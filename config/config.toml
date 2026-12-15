@@ -1,0 +1,54 @@
+# Codex CLI 形态的真实配置键（官方配置参考）。成熟轮子：TOML。
+# 目录根 CODEX_HOME 默认 ~/.codex；项目 .codex/config.toml 逐级覆盖，离 cwd 最近者优先，仅 trusted 项目生效。
+
+# ── 指令文件 ──────────────────────────────────────────────────────────
+project_doc_max_bytes = 32768          # 合并内容达到即停止添加后续文件（默认 32 KiB）
+project_doc_fallback_filenames = ["AGENTS.override.md", "AGENTS.md", "TEAM_GUIDE.md", ".agents.md"]
+# 每层目录最多选一个文件，查找序按上列；列表外文件名忽略
+# 全局层：CODEX_HOME 内 AGENTS.override.md 优先，否则 AGENTS.md，只用第一个非空文件
+# 项目层：从 git 根逐级到 cwd，根到叶拼接、空行分隔，越近越靠后
+
+# ── 代码索引（SQLite FTS5 + trigram + 精确符号 + weighted RRF） ─────────
+[features.code_index]
+enabled = true
+token_budget = 1200
+max_results = 8
+index_path = ".codex/index.sqlite"      # 相对仓库，每仓库一份
+embedding = false                       # 除非宿主显式安装嵌入提供程序并启用，向量检索保持关闭
+debug = false
+
+# ── auto memory：生成态、延迟触发、目录带版本 ──────────────────────────
+[features]
+memories = true
+
+[memories]
+generate_memories = true
+use_memories = true
+disable_on_external_context = false     # true 时把含 MCP/网络搜索/工具搜索的线程排除出记忆生成
+min_rate_limit_remaining_percent = 20  # 实验起点：开始生成前要求的最低剩余额度百分比（官方给的是"阈值"存在，未给数值）
+# extract_model = "..."               # 覆盖逐线程记忆提取模型
+# consolidation_model = "..."         # 覆盖全局记忆整合模型
+version = "v2"                         # memories/ vs memories_v2/；迁移期启用 dual_write
+dual_write = false
+
+# ── 沙盒与审批（二维正交） ────────────────────────────────────────────
+sandbox_mode = "workspace-write"       # read-only | workspace-write | danger-full-access
+approval_policy = "on-request"         # untrusted | on-request | never
+# Trusted 预设 = workspace-write + on-request（等价 --full-auto）
+# 完全访问 = danger-full-access + never（等价 --yolo）
+# CI 只读非交互 = --sandbox read-only --ask-for-approval never
+
+[sandbox_workspace_write]
+network_access = false                 # workspace-write 下网络默认禁用
+
+# ── 会话历史 ──────────────────────────────────────────────────────────
+[history]
+persistence = "default"                # "none" 可关闭会话记录写入
+
+# ── 压缩提示词覆盖（官方只公开键的存在，原文未公开） ───────────────────
+# compact_prompt = "..."                       # 内联覆盖
+# experimental_compact_prompt_file = "..."    # 从文件加载（实验性）
+# model_instructions_file = "..."             # 替代内建 instructions，而非 AGENTS.md
+# developer_instructions = "..."
+sqlite_home = ".codex"
+log_dir = ".codex/log"

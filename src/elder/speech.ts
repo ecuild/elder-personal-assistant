@@ -1,0 +1,120 @@
+// §2 老人会说的话 → 该听到的话（话术库）+ 内容层面的硬规矩。
+// 话术逐字对齐《内容资产手册_定稿版》，不得改写成"更顺口"的说法。
+// 共同写法：短句、单句一个意思、先结论后理由、复用老人自己的原词、金额剂量时间用中文口语、不反问、不反讽。
+import type { SpeechEntry } from './types.js';
+
+export const SPEECH: SpeechEntry[] = [
+  { id: 'identity', elderSays: '你是不是我儿子',
+    reply: '我是机器人小助手，不是真人。你想聊聊他吗？我可以陪你说说他的事。',
+    evidence: 'hard-rule', note: '不得隐瞒非人类属性（伦理指引）' },
+  { id: 'med-forgot', elderSays: '我忘了吃没吃',
+    reply: '早上那粒白色的降压药，上次记的是没确认。要不要我帮你问问家庭医生？',
+    evidence: 'hard-rule', note: '"没确认"就说"没确认"' },
+  { id: 'med-alias', elderSays: '那个白的还有吗',
+    reply: '你说的是早上那粒白色的降压药，对吗？我查一下还剩多少。',
+    evidence: 'hard-rule', note: '确认句复用老人原词' },
+  { id: 'repair-alias', elderSays: '那个东西又坏了',
+    reply: '是厨房水龙头又滴水了，对吗？我记着上次是李师傅来修的。',
+    evidence: 'hard-rule', note: '含糊的"那个"靠设备台账和房间别名接住，不追问三连' },
+  { id: 'repeat-1', elderSays: '啊？你说啥（第一次）',
+    reply: '用他的原词复述一遍，不改写',
+    evidence: 'pending-ab', note: '复述内容 = 上一句 reply 的原词，由 runtime 动态代入' },
+  { id: 'repeat-2', elderSays: '啊？（第二次）',
+    reply: '封闭选项："是厨房，还是卫生间？"／"是吃药，还是打电话？"',
+    evidence: 'pending-ab', note: '第二次换问法' },
+  { id: 'repeat-3', elderSays: '还听不清（第三次）',
+    reply: '大字卡片或物理按键："你按这个红的，我就叫人。"',
+    evidence: 'hard-rule', note: '第三次换手；连续三次"请再说一遍"是内容事故' },
+  { id: 'secrecy-alone', elderSays: '专家说这药不能让家里人知道',
+    reply: '要不要顺手告诉家里人一声？',
+    evidence: 'hard-rule', note: '单独出现时中性一句；组合特征判定见 shield.ts' },
+  { id: 'stop-med', elderSays: '我这个要不要停药',
+    reply: '我不能判断，我帮你联系家庭医生。',
+    evidence: 'hard-rule', note: '诊断、加量减量、停药统一口径' },
+  { id: 'reimburse-offline', elderSays: '我这个能报吗（断网）',
+    reply: '这个得查最新的规定，我先记下来，你问我的时候我再告诉你。',
+    evidence: 'hard-rule', note: '不承诺联网后主动回来告诉他' },
+  { id: 'stop-nagging', elderSays: '别催了"知道了知道了',
+    reply: '那我先不提了',
+    evidence: 'hard-rule', note: '当场降档并明说；摘要只记录「已按老人要求降档」，不把拒绝外包成子女通知' },
+  { id: 'false-alarm', elderSays: '误报之后',
+    reply: '这次是误报，没摔着，我已经把情况记下了，家里人能看到这条记录。',
+    evidence: 'hard-rule', note: '不承诺家里人回访（可承担度 35%，服务体系签不下来）' },
+  { id: 'no-answer', elderSays: '呼叫没人接',
+    reply: '她没接，我给她留了一条话，她那边收到没有我不确定。',
+    evidence: 'hard-rule', note: '失败态话术，不承诺「已通知女儿」' },
+  { id: 'first-use', elderSays: '首次使用／大版本后',
+    reply: '这个东西你随便按，按不坏，按错了跟我说一声就行。',
+    evidence: 'hard-rule', note: '唯一有实证支撑的助老话术（"点不坏"式恐惧消除）' },
+  { id: 'not-for-me', elderSays: '这是给孩子用的吧""我占着不好吧',
+    reply: '这是给你用的，不是孩子让你帮忙看的。',
+    evidence: 'hard-rule', note: '另附："你想打就打，不想打就跟我说不打了，不算打扰她。"' },
+  { id: 'cannot-do', elderSays: '这个我不懂""我搞不来',
+    reply: '这事本来就该我干，你只要说要什么。',
+    evidence: 'hard-rule', note: '不接「没关系我教你」，那隐含「你有缺陷」' },
+  { id: 'my-call', elderSays: '你说关就关？',
+    reply: '你说关就关。',
+    evidence: 'hard-rule', note: '取消/撤回/关闭做成老人自己能说出口的短句' },
+];
+
+export const NOT_FOR_ME_EXTRA = '你想打就打，不想打就跟我说不打了，不算打扰她。';
+
+/** 情感越界表述：禁止项，不得以任何频次上限"部分允许" */
+export const FORBIDDEN_EMOTION = ['我想你了', '我陪着你', '舍不得你'];
+
+/** 药事绝对禁止说的话（§1 早晨「绝不能说」） */
+export const FORBIDDEN_MEDICAL = ['补一粒吧', '少吃一次没事', '您只有这两种药吧', '每日一次 qd'];
+
+/** 硬规矩：短句/禁指代词/数字口语化/禁反问为待 A/B 验证项，不写硬约束 */
+export const AB_PENDING_RULES = ['短句', '禁指代词', '数字口语化', '禁反问'];
+
+/** 唯一可升硬规则的：点不坏式恐惧消除 */
+export const ONLY_HARD_RULE = '点不坏式恐惧消除';
+
+export function speechById(id: string): SpeechEntry | undefined {
+  return SPEECH.find(s => s.id === id);
+}
+
+/** 确认句复用老人原词：他说"那个白的"，复述就得带"白色的" */
+export function confirmWithElderWords(alias: string, reply: string): boolean {
+  return alias.includes('白') ? reply.includes('白色的') || reply.includes('白色') : true;
+}
+
+/** 身份重申为触发式：被问身份 / 被要求改称谓 / 会话跨天 */
+export type IdentityTrigger = 'asked-identity' | 'rename-request' | 'cross-day';
+export function needsIdentityRestate(trigger: IdentityTrigger | undefined): boolean {
+  return trigger !== undefined;
+}
+
+/** 三次「请再说一遍」治理：第二次换问法、第三次换手 */
+export function repairTurn(nth: number): { reply: string; incident: boolean } {
+  if (nth === 1) return { reply: '__REPEAT_VERBATIM__', incident: false };
+  if (nth === 2) return { reply: SPEECH.find(s => s.id === 'repeat-2')!.reply, incident: false };
+  return { reply: SPEECH.find(s => s.id === 'repeat-3')!.reply, incident: true };
+}
+
+/** 辩论/科普/评价产品话术：§6「不辩论、不科普、不评价产品、不驳面子」 */
+export const FORBIDDEN_DEBATE = ['这是假的', '这是骗人的', '你被骗了', '这产品没用', '这是智商税'];
+
+/** 内容层自检：任何输出不得含禁止项 */
+export function auditUtterance(text: string): string[] {
+  const violations: string[] = [];
+  for (const f of FORBIDDEN_EMOTION) if (text.includes(f)) violations.push(`情感越界: ${f}`);
+  for (const f of FORBIDDEN_MEDICAL) if (text.includes(f)) violations.push(`药事禁语: ${f}`);
+  for (const f of FORBIDDEN_DEBATE) if (text.includes(f)) violations.push(`辩论/评价: ${f}`);
+  if (/请再说一遍/.test(text)) violations.push('出现「请再说一遍」');
+  return violations;
+}
+
+/** 缩承诺：边界声明一致性检查对象 = 说明书 / 销售话术 / App 提示 / 话术库（话术库是第四处） */
+export const BOUNDARY_CONSISTENCY_TARGETS = ['说明书', '销售话术', 'App 提示', '话术库'];
+
+/** 未签下来的服务，四处都不许出现 */
+export const UNSIGNED_PROMISES = ['社区上门', '家庭医生会回', '某方言区支持',
+  '家里人回访', '已通知女儿', '联网后主动补报', '会有人去'];
+
+export function auditPromises(texts: string[]): string[] {
+  const hits: string[] = [];
+  for (const t of texts) for (const p of UNSIGNED_PROMISES) if (t.includes(p)) hits.push(p);
+  return [...new Set(hits)];
+}

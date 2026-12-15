@@ -1,0 +1,16 @@
+# 依赖
+node_modules/
+
+# 构建产物（测试期产物，不进交付）
+dist/
+
+# 本地运行时状态
+.codex/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+
+# 日志与临时文件
+*.log
+.DS_Store
+*.tmp

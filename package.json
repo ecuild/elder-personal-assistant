@@ -1,0 +1,30 @@
+{
+  "name": "elder-personal-assistant",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "老年个人助理内容资产运行时：Codex/OpenCode 形态记忆系统改造，话术/账本/术语翻译/反诈拦截/家属摘要/人群分层档全部可运行可验收",
+  "scripts": {
+    "test": "npm run build:cli && tsx --test --test-concurrency=4 test/*.test.ts",
+    "typecheck": "tsc --noEmit",
+    "start": "tsx src/cli.ts",
+    "elder": "tsx src/elder_cli.ts",
+    "build:cli": "esbuild src/elder_cli.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/elder/elder_cli.mjs --log-level=error"
+  },
+  "dependencies": {
+    "@vscode/ripgrep": "^1.18.0",
+    "better-sqlite3": "^13.2.0",
+    "ignore": "^7.0.17",
+    "jsonc-parser": "^3.3.1",
+    "smol-toml": "^1.9.1",
+    "tree-sitter-wasms": "^0.1.13",
+    "web-tree-sitter": "^0.25.10"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^7.6.13",
+    "@types/node": "^22.10.0",
+    "esbuild": "^0.28.2",
+    "tsx": "^4.19.0",
+    "typescript": "^5.7.0"
+  }
+}
