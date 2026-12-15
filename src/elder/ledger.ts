@@ -13,6 +13,15 @@ export class MedicationLedger {
   add(r: MedRecord) { this.records.push(r); }
   all(): MedRecord[] { return [...this.records]; }
 
+  /** 状态文件快照：只含结构化服药记录（已确认动作结果），不含对话原文 */
+  snapshot(): { records: MedRecord[]; truncated: boolean } {
+    return { records: this.records.map(r => ({ ...r })), truncated: this.truncated };
+  }
+  restore(s: Partial<{ records: MedRecord[]; truncated: boolean }> | undefined) {
+    this.records = (s?.records ?? []).filter(r => r && typeof r === 'object').map(r => ({ ...r }));
+    this.truncated = s?.truncated === true;
+  }
+
   /** 只按已落盘状态回答，绝不推断 */
   statusOf(alias: string): MedRecord['status'] | undefined {
     const r = [...this.records].reverse().find(x => x.alias === alias);

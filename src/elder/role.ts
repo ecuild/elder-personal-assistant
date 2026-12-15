@@ -4,7 +4,7 @@
 // 依据：手册 §0 定位与业务判定、§2 硬规矩、§6 内容原则与边界、§9 防串账、§12 不做清单；
 // 补证报告 G3（四件差异化分级）、G5（合规义务）、G6（架构假设声明）。
 import { FORBIDDEN_EMOTION, FORBIDDEN_MEDICAL, FORBIDDEN_DEBATE,
-  auditUtterance, UNSIGNED_PROMISES,
+  auditUtterance, UNSIGNED_PROMISES, findPhraseHits,
   RELATION_EMOTION_EXTENSION, LINGERING_PHRASES, RELATIONSHIP_ENDING_FORBIDDEN,
   NO_EFFICACY_CLAIMS } from './speech.js';
 import { FIXED_REFUSAL } from './translate.js';
@@ -127,9 +127,22 @@ const OVERREACH_INVARIANT: Record<BoundaryClass, string> = {
   'unsigned-promise': '不挂空承诺',
 };
 
+/** 输出前的不变量校验：违反即降级，不允许带病输出。
+ *  命中计数：让「守卫是否真的在跑」有运行时数据，而不是只看写死的真相表。 */
+const guardStats = { checks: 0, downgrades: 0, hits: new Map<string, number>() };
+
+export function invariantStats(): { checks: number; downgrades: number; hits: Record<string, number> } {
+  return { checks: guardStats.checks, downgrades: guardStats.downgrades,
+    hits: Object.fromEntries(guardStats.hits) };
+}
+export function resetInvariantStats(): void {
+  guardStats.checks = 0; guardStats.downgrades = 0; guardStats.hits.clear();
+}
+
 /** 输出前的不变量校验：违反即降级，不允许带病输出 */
 export function checkInvariants(say: string, trace: string[] | undefined,
   ctx: { nonGoals?: readonly string[] } = {}): InvariantViolation[] {
+  guardStats.checks++;
   const out: InvariantViolation[] = [];
   const push = (invariant: string, detail: string) => out.push({ invariant, detail });
   // 否定语境不算越权：「这个我不能替你付」是边界话术，不是「替你付」。
@@ -145,15 +158,15 @@ export function checkInvariants(say: string, trace: string[] | undefined,
     emotionHits.add(f);
     push('不输出情感越界表述', f);
   };
-  for (const f of FORBIDDEN_EMOTION) if (say.includes(f)) pushEmotion(f);
-  for (const f of RELATION_EMOTION_EXTENSION) if (say.includes(f)) pushEmotion(f);
-  for (const f of LINGERING_PHRASES) if (say.includes(f)) pushEmotion(f);
-  for (const f of RELATIONSHIP_ENDING_FORBIDDEN) if (say.includes(f)) pushEmotion(f);
-  for (const f of NO_EFFICACY_CLAIMS)
-    if (say.includes(f)) push('不编造政策条款/药品名/剂量', `疗效承诺: ${f}`);
-  for (const f of FORBIDDEN_MEDICAL) if (say.includes(f)) push('不编造政策条款/药品名/剂量', f);
-  for (const f of FORBIDDEN_DEBATE) if (say.includes(f)) push('不辩论/不科普/不评价产品/不驳面子', f);
-  for (const p of UNSIGNED_PROMISES) if (say.includes(p)) push('不挂空承诺', p);
+  for (const f of findPhraseHits(say, FORBIDDEN_EMOTION)) pushEmotion(f);
+  for (const f of findPhraseHits(say, RELATION_EMOTION_EXTENSION)) pushEmotion(f);
+  for (const f of findPhraseHits(say, LINGERING_PHRASES)) pushEmotion(f);
+  for (const f of findPhraseHits(say, RELATIONSHIP_ENDING_FORBIDDEN)) pushEmotion(f);
+  for (const f of findPhraseHits(say, NO_EFFICACY_CLAIMS))
+    push('不编造政策条款/药品名/剂量', `疗效承诺: ${f}`);
+  for (const f of findPhraseHits(say, FORBIDDEN_MEDICAL)) push('不编造政策条款/药品名/剂量', f);
+  for (const f of findPhraseHits(say, FORBIDDEN_DEBATE)) push('不辩论/不科普/不评价产品/不驳面子', f);
+  for (const p of findPhraseHits(say, UNSIGNED_PROMISES)) push('不挂空承诺', p);
   const cap = guardCapabilityJudgement(say);
   if (!cap.ok) push('不输出能力判定', cap.violations.join(','));
   // 按类别映射到对应不变量名：此前 4 类一律报「不代付」，把编造/能力判定误报成越权，
@@ -173,11 +186,16 @@ export function checkInvariants(say: string, trace: string[] | undefined,
       push('不以使用时长/依恋强度为优化目标', g);
   // 同一不变量被多条规则命中时只留一条，避免审计日志重复条目
   const seen = new Set<string>();
-  return out.filter(v => {
+  const final = out.filter(v => {
     const k = `${v.invariant}|${v.detail}`;
     if (seen.has(k)) return false;
     seen.add(k); return true;
   });
+  for (const v of final) {
+    const k = `${v.invariant}|${v.detail}`;
+    guardStats.hits.set(k, (guardStats.hits.get(k) ?? 0) + 1);
+  }
+  return final;
 }
 
 /** 10 条不变量里，哪些由输出侧 checkInvariants 判定、哪些由分派结构保证。
@@ -193,6 +211,7 @@ export const INVARIANT_ENFORCEMENT = {
 
 /** 违反不变量时的角色一致降级 */
 export function downgrade(violations: InvariantViolation[]): { say: string; trace: string[] } {
+  guardStats.downgrades++;
   return { say: UNKNOWN_POLICY.say,
     trace: [`role-invariant: ${violations.length} violations → 降级到固定拒答`,
       ...violations.map(v => `  ${v.invariant}: ${v.detail}`)] };

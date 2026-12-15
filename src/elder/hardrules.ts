@@ -1,6 +1,7 @@
 // 手册 §2「内容层面的硬规矩」里，此前只登记为字符串、没做成可执行验收的部分。
 // 这里全部是确定性规则，不依赖模型 API；新增话术一律标明是手册逐字还是工程接缝。
 import { speechById } from './speech.js';
+import { localDayKey } from './day.js';
 
 /** 对等比礼貌重要（§2 硬规矩） */
 export const EQUALITY_OVER_POLITENESS = '对等比礼貌重要；但情感越界表述为禁止项';
@@ -53,11 +54,13 @@ export function checkCardVoiceConsistency(cardText: string, spokenText: string):
 /** 骚扰预算写成「一天几次封顶」的可查规则（§4）；「今天已提醒几回」是 §3 该记的事之一。
  *  主动唤起/推送调度属 OS（§9 归属表），内容层只供给封顶规则与降档话术。 */
 export const DEFAULT_REMINDER_CAP = 3;
+/** 按功能封顶（单类 ≤ 全局总预算）；全局池见 companion.ProactiveTouchBudget。
+ *  tzOffsetMinutes：相对 UTC 的分钟偏移（东八区=480）；不传则按本地时区 / ELDER_TZ_OFFSET_MIN。 */
 export class ReminderBudget {
   private counts = new Map<string, { day: string; n: number }>();
-  constructor(readonly cap = DEFAULT_REMINDER_CAP) {}
+  constructor(readonly cap = DEFAULT_REMINDER_CAP, readonly tzOffsetMinutes?: number) {}
   private keyOf(feature: string, now: number) {
-    return `${feature}:${new Date(now).toISOString().slice(0, 10)}`;
+    return `${feature}:${localDayKey(now, this.tzOffsetMinutes)}`;
   }
   count(feature: string, now = Date.now()): number {
     return this.counts.get(this.keyOf(feature, now))?.n ?? 0;

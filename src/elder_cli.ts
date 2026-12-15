@@ -29,7 +29,9 @@ import { DEFAULT_ITEMS, DELETED_ITEMS, DELETION_REASON, NO_IMAGES,
   REQUIRE_FAILURE_SPEECH, EMOTION_GAP_NOTE } from './elder/family.js';
 import { auditShieldUtterance } from './elder/shield.js';
 import { roleDescriptor, INVARIANTS, ROLE_PRIORITY, BOUNDARY_POLICY,
-  UNKNOWN_POLICY, checkInvariants, ELDER_ASSISTANT_ROLE, INVARIANT_ENFORCEMENT } from './elder/role.js';
+  UNKNOWN_POLICY, checkInvariants, ELDER_ASSISTANT_ROLE, INVARIANT_ENFORCEMENT,
+  invariantStats } from './elder/role.js';
+import { openSession, persistSession } from './elder/session_store.js';
 import { RoleAssistant, ManualContentProvider, type ContentProvider,
   type RoleContext } from './elder/role_runtime.js';
 import { IntentRegistry, DEFAULT_MATCHERS } from './elder/intents.js';
@@ -194,6 +196,8 @@ switch (cmd) {
   case 'assistant': {
     // 推荐统一入口：角色契约（外层守卫）+ 首发内容实例（内层逐字分派）
     // --model 单模型助手；--orchestra 本地小模型 + 云端大模型级联（两者都只做意图分类）。
+    // --state-file 用 ElderSession 维持跨进程会话（首帧/复述阶梯/2h 计时/预算/EXIT）；不存对话原文。
+    const stateFile = flag('state-file');
     if (wantsOrchestra) {
       try {
         const { createTwoTier, resolveOrchestraIds } = await import('./elder/orchestra.js');
@@ -202,12 +206,15 @@ switch (cmd) {
         const cwd = process.cwd();
         const ids = resolveOrchestraIds({ codexHome, cwd });
         const classifier = await createTwoTier({ codexHome, cwd });
-        const d = elderDriver({ classifier, context: parseContext() as any });
+        const session = stateFile ? openSession(stateFile) : undefined;
+        const d = elderDriver({ classifier, context: parseContext() as any, session });
         const reply = await d.assist(text);
+        if (session) persistSession(session, stateFile);
         const desc = d.descriptor();
         out({ entry: 'ElderRoleDriver.assist() --orchestra', mode: desc.mode,
           classifier: desc.classifier, strategy: 'cascade',
           localProfile: ids.local, cloudProfile: ids.cloud,
+          ...(session ? { stateFile, session: session.stats() } : {}),
           reply, turns: d.turns, modelCalls: d.modelCalls,
           modelFallbacks: d.modelFallbacks, orchestra: desc.orchestra,
           descriptor: desc,
@@ -226,12 +233,15 @@ switch (cmd) {
         const { elderDriver } = await import('./elder/bridge.js');
         const r = await createLLMV2({ codexHome: process.env.CODEX_HOME ?? `${process.env.HOME}/.codex`,
           cwd: process.cwd() });
+        const session = stateFile ? openSession(stateFile) : undefined;
         const d = elderDriver({ classifier: new LlmIntentClassifier(r.driver),
-          context: parseContext() as any });
+          context: parseContext() as any, session });
         const reply = await d.assist(text);
+        if (session) persistSession(session, stateFile);
         out({ entry: 'ElderRoleDriver.assist() --model', mode: d.descriptor().mode,
           classifier: d.descriptor().classifier,
           profile: r.profile.id, wire: r.profile.wire,
+          ...(session ? { stateFile, session: session.stats() } : {}),
           reply, turns: d.turns, modelCalls: d.modelCalls,
           modelFallbacks: d.modelFallbacks, descriptor: d.descriptor(),
           note: '模型只做意图分类；硬拦截在模型之前，文案由已登记话术库供给' });
@@ -242,10 +252,21 @@ switch (cmd) {
       }
       break;
     }
-    const a = RoleAssistant.unified();
-    out({ entry: 'RoleAssistant.unified()',
-      note: '部署/对接用此入口；say 与 role-say 为两条历史分派路径，保留作对照',
-      result: a.respond(text, parseContext() as any), role: a.role().id });
+    if (stateFile) {
+      const session = openSession(stateFile);
+      const { firstFrame: _ff, continuousUseDue: _ud, touchBudgetExhausted: _te, ...rest } =
+        parseContext() as any;
+      const decision = session.turn(text, rest);
+      persistSession(session, stateFile);
+      out({ entry: 'ElderSession.turn()', stateFile,
+        session: session.stats(), result: decision, role: session.assistant.role().id,
+        note: '会话驱动：首帧身份/复述阶梯/2h 计时/主动触点预算/EXIT 即时收束；状态文件不存对话原文与回复原文' });
+    } else {
+      const a = RoleAssistant.unified();
+      out({ entry: 'RoleAssistant.unified()',
+        note: '部署/对接用此入口；say 与 role-say 为两条历史分派路径，保留作对照',
+        result: a.respond(text, parseContext() as any), role: a.role().id });
+    }
     break;
   }
   case 'model-status': {
@@ -544,6 +565,7 @@ switch (cmd) {
         violations: v, sayOk: d.say.trim().length > 0, traceOk: d.trace.length > 0 };
     });
     out({ invariants: [...INVARIANTS], enforcement: { ...INVARIANT_ENFORCEMENT },
+      guardStats: invariantStats(),
       total: all.length, seenPlus: seenPlus.length,
       withViolations: results.filter(r => r.violations.length),
       silent: results.filter(r => !r.sayOk || !r.traceOk),
@@ -611,7 +633,7 @@ switch (cmd) {
     if (cleared) b.clear(now);
     out({ kinds: [...TOUCH_KINDS], rule: b.rule(), cap, timeline,
       afterClear: cleared ? b.check(now) : undefined,
-      boundary: '判定与降档话术由内容层提供；真实计数与触发在调度层/OS（置 ctx.touchBudgetExhausted 后即生效）' });
+      boundary: '判定与降档话术由内容层提供；真实计数与触发在 ElderSession / OS（置 ctx.touchBudgetExhausted 后即生效），按本地自然日换日' });
     break;
   }
   case 'companion-timer': {
@@ -622,7 +644,7 @@ switch (cmd) {
     out({ limitMs: CONTINUOUS_USE_LIMIT_MS, notice: USE_TIME_NOTICE,
       noticeHasLingering: checkUseTimeNotice(USE_TIME_NOTICE),
       sessionMinutes: minutes, ...r, reachRate: t.reachRate(),
-      boundary: '计时对象由 OS 累计调用；置 ctx.continuousUseDue 后输出附带提醒' });
+      boundary: '计时对象由 ElderSession / OS 累计调用（轮次间隔按上限计入）；置 ctx.continuousUseDue 后输出附带提醒' });
     break;
   }
   case 'companion-audit': {
@@ -685,7 +707,7 @@ switch (cmd) {
     out('老年个人助理内容资产命令面（只谈内容）：\n' +
       '  say "老人原话" [--cohort active|mild-disability|lonely-depressive|dementia] [--signals secrecy,transfer] [--first-use x] [--withdraw x]\n' +
       '  speech | translations | translate "书面术语" | shield --signals transfer,secrecy\n' +
-      '  assistant "任意原话"     ★ 推荐统一入口（角色守卫 + 首发实例）\n' +
+      '  assistant "任意原话" [--state-file 路径]  ★ 推荐统一入口（角色守卫 + 首发实例）；带状态文件走 ElderSession 会话驱动\n' +
       '  assistant "任意原话" --model  ★ 助手模式：须配模型端点，模型只做意图分类\n' +
       '  assistant "任意原话" --orchestra  ★ 二模型级联：本地小模型 + 云端大模型\n' +
       '  model-status                 ★ 护栏/助手模式、编排配置与接线条件\n' +

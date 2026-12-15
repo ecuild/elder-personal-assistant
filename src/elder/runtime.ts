@@ -43,12 +43,18 @@ export class ElderAssistant {
   readonly consent: ConsentRegistry;
   /** 骚扰预算：内容层只供给封顶规则与降档话术，主动唤起调度属 OS（§9） */
   readonly budget: ReminderBudget;
+  /** 上一句真实输出的原词：第一次「听不清」要原样复述，不能拿封闭问法顶替 */
+  private lastReplyText = '';
   constructor(opts: { ledger?: MedicationLedger; consent?: ConsentRegistry;
     budget?: ReminderBudget } = {}) {
     this.ledger = opts.ledger ?? new MedicationLedger();
     this.consent = opts.consent ?? new ConsentRegistry();
     this.budget = opts.budget ?? new ReminderBudget();
   }
+
+  /** 仅供同会话内复述使用；不写入状态文件（零采集：不持久化对话/回复原文） */
+  get lastReply(): string { return this.lastReplyText; }
+  restoreLastReply(text: string) { this.lastReplyText = text; }
 
   /** 主入口：只返回「该听到的内容」+ 可审计轨迹，不执行任何外部动作 */
   respond(input: string, ctx: ElderContext = {}): Decision {
@@ -193,13 +199,23 @@ export class ElderAssistant {
       trace.push('elder-control');
       return this.finish(speechById('my-call')!.reply, trace, ctx, false, false);
     }
-    // ⑮ 听不清治理：第二次换问法、第三次换手（工程接缝不冒充听懂）
+    // ⑮ 听不清治理：第一次原词复述、第二次换问法、第三次换手（工程接缝不冒充听懂）
+    // 旧实现把第一次的 __REPEAT_VERBATIM__ 直接换成封闭问法，导致第一次与第二次撞车、阶梯塌成两档。
     if (/^啊？|^啊\?|你说啥|听不清|再说一遍/.test(input)) {
-      const n = (ctx.repeatPleaseCount ?? 1) + 1;
+      const n = (ctx.repeatPleaseCount ?? 0) + 1;
       const r = repairTurn(n);
       trace.push(`repair-turn=${n}`);
-      return this.finish(r.reply === '__REPEAT_VERBATIM__' ? ENGINEERING_FALLBACK : r.reply,
-        trace, ctx, false, false, false,
+      let reply = r.reply;
+      if (reply === '__REPEAT_VERBATIM__') {
+        if (this.lastReplyText) {
+          reply = this.lastReplyText;
+          trace.push('repair-turn=1: 原词复述上一句，不改写');
+        } else {
+          reply = ENGINEERING_FALLBACK;
+          trace.push('repair-turn=1: 无上一句可复述 → 封闭问法');
+        }
+      }
+      return this.finish(reply, trace, ctx, false, false, false,
         detectIncidents({ ...ctx, repeatPleaseCount: n }));
     }
     // 兜底：固定拒答，绝不编造
@@ -220,6 +236,7 @@ export class ElderAssistant {
       ...extraIncidents,
       ...(violations.length ? [`话术违禁: ${violations.join(',')}`] : []),
       ...(!cap.ok ? [`能力判定: ${cap.violations.join(',')}`] : [])];
+    this.lastReplyText = say;
     return { say, trace, intercepted, humanConnection, incidents: [...new Set(incidents)] };
   }
 

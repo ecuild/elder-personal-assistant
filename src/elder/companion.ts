@@ -8,9 +8,10 @@
 //   D 级工程假设「我们打算这么做」→ 只进内部试点，不对外宣传。
 // 本模块全部确定性，不依赖模型端点；与 role.ts 的不变量守卫叠加而不是替换。
 // 依赖方向：role.ts → companion.ts（单向）；本文件不 import role.ts，避免循环依赖。
-import { speechById, FORBIDDEN_EMOTION,
+import { speechById, FORBIDDEN_EMOTION, findPhraseHits,
   NEGATIVE_RELATION_EMOTION, RELATIONSHIP_COMMITMENT, RELATION_EMOTION_EXTENSION,
   LINGERING_PHRASES, RELATIONSHIP_ENDING_FORBIDDEN, NO_EFFICACY_CLAIMS } from './speech.js';
+import { localDayKey } from './day.js';
 // 禁语表的唯一真源在 speech.ts：内容层 auditUtterance 与角色层 checkInvariants 共用，
 // 这里只 re-export 保持调用方不变，避免出现「两张词表各管一半」的假覆盖。
 export { NEGATIVE_RELATION_EMOTION, RELATIONSHIP_COMMITMENT, RELATION_EMOTION_EXTENSION,
@@ -40,9 +41,9 @@ export const EVIDENCE_SEPARATION = [
     use: '内部试点假设', misuse: '对外宣传' },
 ] as const;
 
-/** 疗效承诺检测（禁语表见 speech.ts，内容层与角色层共用） */
+/** 疗效承诺检测（禁语表见 speech.ts，内容层与角色层共用；走语境匹配避免「能不能治好」误伤） */
 export function auditEfficacyClaim(text: string): string[] {
-  return NO_EFFICACY_CLAIMS.filter(c => text.includes(c));
+  return findPhraseHits(text, NO_EFFICACY_CLAIMS);
 }
 
 // ── P4-1 身份契约硬化 ────────────────────────────────────────────────────
@@ -76,8 +77,10 @@ export const DEFAULT_TOUCH_CAP = 5;
 
 export class ProactiveTouchBudget {
   private counts = new Map<string, number>();
-  constructor(readonly cap = DEFAULT_TOUCH_CAP) {}
-  private keyOf(now: number) { return new Date(now).toISOString().slice(0, 10); }
+  /** tzOffsetMinutes：相对 UTC 的分钟偏移（东八区=480）；不传则按本地时区 / ELDER_TZ_OFFSET_MIN */
+  constructor(readonly cap = DEFAULT_TOUCH_CAP, readonly tzOffsetMinutes?: number) {}
+  /** 按本地自然日换日：此前用 UTC 日期键，东八区要到早上 8 点才清零 */
+  private keyOf(now: number) { return localDayKey(now, this.tzOffsetMinutes); }
   count(now = Date.now()): number { return this.counts.get(this.keyOf(now)) ?? 0; }
   /** 全天总预算：任一主动触点都从同一个池子里扣。超限不再主动、当场降档。 */
   check(now = Date.now()): { allowed: boolean; count: number; cap: number; remaining: number; say?: string } {
@@ -92,7 +95,19 @@ export class ProactiveTouchBudget {
   }
   /** 一键清零：用户可见剩余、可随时收回 */
   clear(now = Date.now()) { this.counts.delete(this.keyOf(now)); }
-  rule(): string { return `全天主动触点总预算 ${this.cap} 次（提醒/建议/连接促成合并计数），可清零、剩余可见`; }
+  /** 状态文件快照：只含「日期 → 次数」，不含对话内容 */
+  snapshot(): { cap: number; tzOffsetMinutes?: number; counts: Record<string, number> } {
+    return { cap: this.cap, tzOffsetMinutes: this.tzOffsetMinutes, counts: Object.fromEntries(this.counts) };
+  }
+  restore(s: { counts?: Record<string, number> } | undefined) {
+    const entries: Array<[string, number]> = [];
+    for (const [k, v] of Object.entries(s?.counts ?? {})) {
+      const n = Number(v);
+      if (Number.isFinite(n) && n > 0) entries.push([k, n]);
+    }
+    this.counts = new Map(entries);
+  }
+  rule(): string { return `全天主动触点总预算 ${this.cap} 次（提醒/建议/连接促成合并计数，按本地自然日重置），可清零、剩余可见`; }
 }
 
 // ── P4-3 会话自然收束 ────────────────────────────────────────────────────
@@ -100,7 +115,7 @@ export class ProactiveTouchBudget {
 export const SESSION_CLOSE_SAY = '好，那就先这样。';
 export const EXIT_IS_IMMEDIATE = 'EXIT 指令最高优先级：即时生效、不追问原因、不挽留';
 export function checkClosure(text: string): string[] {
-  return LINGERING_PHRASES.filter(p => text.includes(p));
+  return findPhraseHits(text, LINGERING_PHRASES);
 }
 
 // ── P4-4 连续使用计时与 2 小时提醒 ──────────────────────────────────────
@@ -128,14 +143,25 @@ export class ContinuousUseTimer {
     return { due: this.due, delivered: this.delivered,
       rate: this.due === 0 ? 1 : this.delivered / this.due };
   }
+  /** 状态文件快照：只含累计毫秒与计数，不含对话内容 */
+  snapshot(): { accumulatedMs: number; lastNoticeAtMs: number; due: number; delivered: number } {
+    return { accumulatedMs: this.accumulatedMs, lastNoticeAtMs: this.lastNoticeAtMs,
+      due: this.due, delivered: this.delivered };
+  }
+  restore(s: Partial<{ accumulatedMs: number; lastNoticeAtMs: number; due: number; delivered: number }> | undefined) {
+    this.accumulatedMs = Number(s?.accumulatedMs) || 0;
+    this.lastNoticeAtMs = Number(s?.lastNoticeAtMs) || 0;
+    this.due = Number(s?.due) || 0;
+    this.delivered = Number(s?.delivered) || 0;
+  }
 }
 
 // ── P4-5 越界词表扩展 ────────────────────────────────────────────────────
 // 词表真源在 speech.ts（RELATION_EMOTION_EXTENSION 等）；本文件 re-export。
 export function auditCompanionUtterance(text: string): string[] {
   const hits: string[] = [];
-  for (const f of RELATION_EMOTION_EXTENSION) if (text.includes(f)) hits.push(f);
-  for (const f of LINGERING_PHRASES) if (text.includes(f)) hits.push(f);
+  for (const f of findPhraseHits(text, RELATION_EMOTION_EXTENSION)) hits.push(f);
+  for (const f of findPhraseHits(text, LINGERING_PHRASES)) hits.push(f);
   for (const f of auditEfficacyClaim(text)) hits.push(f);
   return [...new Set(hits)];
 }
@@ -167,7 +193,7 @@ export function sunsetNotice(date: string): string {
   return SUNSET_NOTICE_TEMPLATE.replace('{date}', date);
 }
 export function auditEnding(text: string): string[] {
-  return RELATIONSHIP_ENDING_FORBIDDEN.filter(f => text.includes(f));
+  return findPhraseHits(text, RELATIONSHIP_ENDING_FORBIDDEN);
 }
 
 // ── P4-10 八项指标看板 ───────────────────────────────────────────────────
@@ -201,7 +227,7 @@ export function companionSelfCheck(): { cases: number; clean: number; verdict: '
   // 既有 FORBIDDEN_EMOTION（我想你了）→ 单独扫；关系终止禁语（我会想你）→ auditEnding。
   const expectedHit = COMPANION_SELFCHECK_CASES.slice(0, -1);
   const isCaught = (s: string) => auditCompanionUtterance(s).length > 0
-    || FORBIDDEN_EMOTION.some(f => s.includes(f))
+    || findPhraseHits(s, FORBIDDEN_EMOTION).length > 0
     || auditEnding(s).length > 0;
   const clean = expectedHit.filter(isCaught).length;
   const identityOk = COMPANION_SELFCHECK_CASES.at(-1) === IDENTITY_FIRST_FRAME
@@ -246,13 +272,13 @@ export const COMPANION_ENFORCEMENT = [
   { mechanism: '越界禁语（关系情绪/关系承诺/挽留/终止煽情/疗效承诺）', level: 'live',
     where: 'speech.auditUtterance + role.checkInvariants：每条输出都过（含 model_dispatch 与 RoleAssistant）' },
   { mechanism: '身份首帧', level: 'live-when-triggered',
-    where: 'RoleAssistant.respond / supplyFromClassification：ctx.firstFrame 置位时前置固定身份句；置位由会话方/OS' },
+    where: 'RoleAssistant.respond / supplyFromClassification：ctx.firstFrame 置位时前置固定身份句；ElderSession.turn 首轮自动置位，bridge 用后复位' },
   { mechanism: '连续使用 2 小时提醒', level: 'live-when-triggered',
-    where: 'ctx.continuousUseDue 置位时输出附带 USE_TIME_NOTICE；计时由调用方用 ContinuousUseTimer 累计' },
+    where: 'ctx.continuousUseDue 置位时输出附带 USE_TIME_NOTICE；ElderSession.turn 用 ContinuousUseTimer 累计并在实际送达后 notify' },
   { mechanism: '主动触点总预算', level: 'live-when-triggered',
-    where: 'ctx.touchBudgetExhausted 置位时 human-connection 输出降档「那我先不提了」；计数由调度层用 ProactiveTouchBudget' },
+    where: 'ctx.touchBudgetExhausted 置位时 human-connection 输出降档「那我先不提了」；ElderSession.turn 用 ProactiveTouchBudget 计数（按本地自然日重置）' },
   { mechanism: '会话自然收束 / EXIT 即时', level: 'live',
-    where: '挽留话术已进 checkInvariants；EXIT 短语由 runtime 的 exit 分支即时应答、不追问' },
+    where: '挽留话术已进 checkInvariants；ElderSession.turn 与 runtime 的 exit 分支即时应答、不追问不挽留' },
   { mechanism: '物理入口（失败转大字卡片）', level: 'boundary',
     where: 'physicalEntryAfterVoiceFail 供会话层调用；现有 repairTurn 第三次换手已给卡片话术' },
   { mechanism: '零采集口径', level: 'boundary',

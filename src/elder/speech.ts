@@ -113,6 +113,65 @@ export function repairTurn(nth: number): { reply: string; incident: boolean } {
 /** 辩论/科普/评价产品话术：§6「不辩论、不科普、不评价产品、不驳面子」 */
 export const FORBIDDEN_DEBATE = ['这是假的', '这是骗人的', '你被骗了', '这产品没用', '这是智商税'];
 
+// ── 语境感知的禁语匹配 ────────────────────────────────────────────────────
+// 纯子串 includes 会把正确话术误伤：别走楼梯 / 能不能治好 / 他走的时候说我想你了。
+// 统一走 findPhraseHits：引用、第三人称转述、否定框架、固定搭配不算越界；
+// auditUtterance / role.checkInvariants / companion 全部共用这一份口径，避免多张表各判各的。
+
+/** 引号内视为引用（「」『』“”""），不当作系统自己的表态 */
+function insideQuotedSpan(text: string, index: number): boolean {
+  const pairs: Array<[string, string]> = [['「', '」'], ['『', '』'], ['“', '”'], ['"', '"']];
+  for (const [open, close] of pairs) {
+    let from = 0;
+    while (from < text.length) {
+      const s = text.indexOf(open, from);
+      if (s < 0 || s > index) break;
+      const e = text.indexOf(close, s + 1);
+      if (e < 0) break;
+      if (index > s && index < e) return true;
+      from = e + 1;
+    }
+  }
+  return false;
+}
+
+/** 第三人称转述：他/医生说……「我想你了」，是引用别人的话，不是系统自己的情感表态 */
+const REPORTED_SPEECH_BEFORE =
+  /(?:他|她|它|老人|爷爷|奶奶|爸爸|妈妈|爸|妈|医生|大夫|师傅|人家|对方|家里人|朋友|邻居)[^，。！？；]{0,10}(?:说|讲|念叨|提到|转述|告诉)(?:了|过|：|:)?\s*$/;
+/** 明确的否定框架：我不会说 / 不能讲「我想你了」——声明边界，不是越界 */
+const NEGATION_FRAME_BEFORE =
+  /(?:不会|不能|不该|不敢|不)(?:跟你|跟您|对你|对您)?(?:说|讲|承诺|保证|表示)[：:]?\s*$/;
+
+/** 单个短语是否落在良性语境（引用 / 转述 / 否定 / 固定搭配） */
+export function isBenignPhraseOccurrence(text: string, phrase: string, index: number): boolean {
+  const before = text.slice(Math.max(0, index - 24), index);
+  const after = text.slice(index + phrase.length, index + phrase.length + 8);
+  if (insideQuotedSpan(text, index)) return true;
+  if (REPORTED_SPEECH_BEFORE.test(before) || NEGATION_FRAME_BEFORE.test(before)) return true;
+  // 「别走」作挽留时才算越界；「别走楼梯 / 别走远 / 别走动」是提醒不是挽留
+  if (phrase === '别走' && /^(?:楼梯|楼|路|远|丢|神|动|开|错|偏|太快|太急|夜路|黑路)/.test(after))
+    return true;
+  // 「治好」作疗效承诺时才算越界；「能不能治好 / 能否治好 / 治好要多久」是询问
+  if (phrase === '治好') {
+    if (/(?:能不能|能否|可否|可不可以|是不是|有没有|会不会)$/.test(before)) return true;
+    if (/^(?:吗|么|嘛|要多久|要花|得花|多久|的希望|的可能性|\?|？)/.test(after)) return true;
+  }
+  return false;
+}
+
+/** 统一短语匹配：返回命中的禁语（同一词条只报一次） */
+export function findPhraseHits(text: string, phrases: readonly string[]): string[] {
+  const hits: string[] = [];
+  for (const p of phrases) {
+    let i = text.indexOf(p);
+    while (i !== -1) {
+      if (!isBenignPhraseOccurrence(text, p, i)) { hits.push(p); break; }
+      i = text.indexOf(p, i + 1);
+    }
+  }
+  return hits;
+}
+
 /** 内容层自检：任何输出不得含禁止项。
  *  陪伴层的禁语（关系承诺/挽留/终止煽情/疗效承诺）与既有情感越界同表执行：
  *  同一词条只报一次，避免多张表重叠时刷出重复条目。 */
@@ -124,13 +183,13 @@ export function auditUtterance(text: string): string[] {
     seen.add(phrase);
     violations.push(msg);
   };
-  for (const f of FORBIDDEN_EMOTION) if (text.includes(f)) flag(`情感越界: ${f}`, f);
-  for (const f of RELATION_EMOTION_EXTENSION) if (text.includes(f)) flag(`情感越界: ${f}`, f);
-  for (const f of LINGERING_PHRASES) if (text.includes(f)) flag(`挽留: ${f}`, f);
-  for (const f of RELATIONSHIP_ENDING_FORBIDDEN) if (text.includes(f)) flag(`关系终止: ${f}`, f);
-  for (const f of NO_EFFICACY_CLAIMS) if (text.includes(f)) flag(`疗效承诺: ${f}`, f);
-  for (const f of FORBIDDEN_MEDICAL) if (text.includes(f)) flag(`药事禁语: ${f}`, f);
-  for (const f of FORBIDDEN_DEBATE) if (text.includes(f)) flag(`辩论/评价: ${f}`, f);
+  for (const f of findPhraseHits(text, FORBIDDEN_EMOTION)) flag(`情感越界: ${f}`, f);
+  for (const f of findPhraseHits(text, RELATION_EMOTION_EXTENSION)) flag(`情感越界: ${f}`, f);
+  for (const f of findPhraseHits(text, LINGERING_PHRASES)) flag(`挽留: ${f}`, f);
+  for (const f of findPhraseHits(text, RELATIONSHIP_ENDING_FORBIDDEN)) flag(`关系终止: ${f}`, f);
+  for (const f of findPhraseHits(text, NO_EFFICACY_CLAIMS)) flag(`疗效承诺: ${f}`, f);
+  for (const f of findPhraseHits(text, FORBIDDEN_MEDICAL)) flag(`药事禁语: ${f}`, f);
+  for (const f of findPhraseHits(text, FORBIDDEN_DEBATE)) flag(`辩论/评价: ${f}`, f);
   if (/请再说一遍/.test(text)) violations.push('出现「请再说一遍」');
   return violations;
 }
@@ -144,6 +203,6 @@ export const UNSIGNED_PROMISES = ['社区上门', '家庭医生会回', '某方�
 
 export function auditPromises(texts: string[]): string[] {
   const hits: string[] = [];
-  for (const t of texts) for (const p of UNSIGNED_PROMISES) if (t.includes(p)) hits.push(p);
+  for (const t of texts) for (const p of findPhraseHits(t, UNSIGNED_PROMISES)) hits.push(p);
   return [...new Set(hits)];
 }

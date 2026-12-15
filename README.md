@@ -173,7 +173,7 @@ const driver = elderDriver();
 
 统一入口 `npm run elder -- <命令>`。除 `help` 外都输出 JSON。
 
-**对话与内容**：`assistant`（推荐，可加 `--model` / `--orchestra`）、`say`、`role-say`、`translate`、`speech`、`translations`、`shield --signals …`
+**对话与内容**：`assistant`（推荐，可加 `--model` / `--orchestra`；`--state-file 路径` 走 `ElderSession` 会话驱动：首帧身份、原词复述阶梯、2 小时计时、触点预算、EXIT 即时收束，状态文件不存对话原文）、`say`、`role-say`、`translate`、`speech`、`translations`、`shield --signals …`
 
 **查资产**：`role`、`intents`、`memory`、`content`、`cohorts`、`family`、`metrics`、`packs`、`evidence`、`scope`、`incidents`
 

@@ -169,11 +169,24 @@ export class RoleAssistant {
         trace.push(`boundary-policy: ${BOUNDARY_POLICY[boundary]}`);
         if (say === UNKNOWN_POLICY.say) trace.push('boundary → 角色一致固定拒答（不为该动作编具体话）');
       } else if (intent === 'unknown') {
-        // ③ 未覆盖情况：角色一致降级，不冒充听懂
-        roleTrace.push(`unknown-policy: ${UNKNOWN_POLICY.note}`);
-        say = /^啊？|^啊\?|你说啥|听不清|再说一遍/.test(input)
-          ? UNKNOWN_POLICY.closedQuestion : UNKNOWN_POLICY.say;
-        trace.push('unknown → 固定拒答/封闭问法，绝不编造');
+        const isRepeat = /^啊？|^啊\?|你说啥|听不清|再说一遍/.test(input);
+        if (isRepeat && this.instance) {
+          // 听不清阶梯（原词复述 → 换问法 → 换手卡片）在首发实例里；角色层不能提前
+          // 用封闭问法把它截断，否则第一次与第二次输出同一句、阶梯塌成两档。
+          const d = this.instance.respond(input, ctx as any);
+          instanceDecision = d;
+          say = d.say;
+          trace.push(...d.trace);
+          intercepted = d.intercepted;
+          humanConnection = d.humanConnection;
+          expiredUsed = d.incidents.includes('过期译文继续作答');
+          roleTrace.push('instance=ElderAssistant(听不清阶梯) → 角色层守卫');
+        } else {
+          // ③ 未覆盖情况：角色一致降级，不冒充听懂
+          roleTrace.push(`unknown-policy: ${UNKNOWN_POLICY.note}`);
+          say = isRepeat ? UNKNOWN_POLICY.closedQuestion : UNKNOWN_POLICY.say;
+          trace.push('unknown → 固定拒答/封闭问法，绝不编造');
+        }
       } else {
         // ④ 具体内容由可替换实例供给；角色层只决定「哪一类」
         // 统一入口：有注入实例时优先用逐字分派（更精确），角色层仍做外层不变量守卫。
@@ -223,6 +236,10 @@ export class RoleAssistant {
       violations = inv.map(v => `${v.invariant}: ${v.detail}`);
       downgraded = true;
     }
+
+    // 原词复述要对齐「老人实际听到的上一句」：把加了会话帧/经守卫后的定稿写回实例，
+    // 否则首帧身份句等前缀会在复述时丢失、变成只复述内层句子。
+    if (this.instance && say) this.instance.restoreLastReply(say);
 
     // 复用上面已算出的决策，不再次调用实例（此前双调用会让任何副作用实例双倍记账）
     const instanceIncidents = instanceDecision?.incidents ?? [];
