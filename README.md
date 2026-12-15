@@ -44,6 +44,7 @@ npm run elder -- audit
 - **术语翻译**：把"统筹区""起付线"这类书面词翻成人话，每条带**出处和有效期**，过期就改口，不现编政策。
 - **家属摘要**：只收录仍有效的内容，老人撤回的不写进去。
 - **反诈与医疗边界**：保健品、转账、验证码、保密要求这类信号，用确定性规则在**模型之前**硬拦。
+- **低强度陪伴**：定位是"连接促成器、不是关系替代品"——把陪伴从目标降级为**副产品**。优化目标里没有时长、依恋、更像人，只有账本可信、真人连接被促成、退出即时、越界为零。监管底线（身份标识、连续 2 小时提醒、退出不挽留）编译成代码；"30 分钟×每周 2–3 次"这类试验剂量只作试点参数，**不写成疗效承诺**；"孤独改善"在系统里根本没有这个指标。`companion` 一条命令看全貌。
 
 ### 2. 会理解（模型层）
 
@@ -175,6 +176,8 @@ const driver = elderDriver();
 **对话与内容**：`assistant`（推荐，可加 `--model` / `--orchestra`）、`say`、`role-say`、`translate`、`speech`、`translations`、`shield --signals …`
 
 **查资产**：`role`、`intents`、`memory`、`content`、`cohorts`、`family`、`metrics`、`packs`、`evidence`、`scope`、`incidents`
+
+**低强度陪伴**：`companion`（定位与机制总览）、`companion-budget --cap 5 --touches 提醒,建议 --clear true`（主动触点总预算）、`companion-timer --minutes 130`（跨会话 2 小时提醒）、`companion-audit "文本"`（越界词表/身份/收束/零采集自检）、`companion-score`（八项看板）
 
 **护栏与质量**：`invariants`、`audit`、`hardrules`、`evidence-guard`、`incidents-runtime`、`last-grid`、`utterance`、`alias`
 

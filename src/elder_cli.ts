@@ -43,6 +43,17 @@ import { HARD_RULES, EQUALITY_OVER_POLITENESS, EXIT_PHRASES, CARD_VOICE_RULE,
   checkCardVoiceConsistency, WAKE_WORD_TOLERANCE, wakeWordMatch, FORBIDDEN_TITLES,
   guardTitleChange, DEFAULT_REMINDER_CAP, ReminderBudget, recipeGate,
   NO_PAY_RULE, NO_PAY_REPLY, NO_PAY_IS_ENGINEERING_SEAM } from './elder/hardrules.js';
+import { COMPANION_POSITION, EVIDENCE_SEPARATION, NO_EFFICACY_CLAIMS, auditEfficacyClaim,
+  IDENTITY_FIRST_FRAME, AI_CONTENT_NOTICE, identityFrame,
+  TOUCH_KINDS, DEFAULT_TOUCH_CAP, ProactiveTouchBudget,
+  LINGERING_PHRASES, SESSION_CLOSE_SAY, EXIT_IS_IMMEDIATE, checkClosure,
+  CONTINUOUS_USE_LIMIT_MS, USE_TIME_NOTICE, ContinuousUseTimer, checkUseTimeNotice,
+  NEGATIVE_RELATION_EMOTION, RELATIONSHIP_COMMITMENT, RELATION_EMOTION_EXTENSION,
+  auditCompanionUtterance, PHYSICAL_KEYS, VOICE_FAIL_THRESHOLD, physicalEntryAfterVoiceFail,
+  COLLECT_ALLOWED, COLLECT_FORBIDDEN, SCALE_STATUS_ONLY, guardCollection,
+  SUNSET_NOTICE_TEMPLATE, RELATIONSHIP_ENDING_FORBIDDEN, sunsetNotice, auditEnding,
+  COMPANION_METRICS, NO_LONELINESS_KPI, companionScoreboard,
+  COMPANION_SELFCHECK_CASES, companionSelfCheck, companionDescriptor } from './elder/companion.js';
 
 const argv = process.argv.slice(2);
 const cmd = argv[0] ?? 'help';
@@ -579,6 +590,49 @@ switch (cmd) {
     longTermCare: LONG_TERM_CARE, pilotThresholds: PILOT_THRESHOLDS,
     g4Rough: G4_ROUGH, openItems: OPEN_ITEMS, acceptedResidue: ACCEPTED_RESIDUE,
     numberRulings: NUMBER_RULINGS, businessJudgement: BUSINESS_JUDGEMENT, doNot: DO_NOT }); break;
+  // ── 低强度陪伴（任务卡 M4）：定位是连接促成器，陪伴是副产品 ──────────────
+  case 'companion': out(companionDescriptor()); break;
+  case 'companion-budget': {
+    const cap = Number(flag('cap', String(DEFAULT_TOUCH_CAP)));
+    const b = new ProactiveTouchBudget(cap);
+    const touches = (flag('touches', '') || '提醒,建议,连接促成').split(/[,，]/).filter(Boolean) as any[];
+    const now = Date.now();
+    const timeline = touches.map(t => {
+      const verdict = b.check(now);
+      if (verdict.allowed) b.record(t, now);
+      return { touch: t, allowed: verdict.allowed, remaining: verdict.remaining, say: verdict.say };
+    });
+    const cleared = flag('clear') === 'true';
+    if (cleared) b.clear(now);
+    out({ kinds: [...TOUCH_KINDS], rule: b.rule(), cap, timeline,
+      afterClear: cleared ? b.check(now) : undefined });
+    break;
+  }
+  case 'companion-timer': {
+    const minutes = Number(flag('minutes', '150'));
+    const t = new ContinuousUseTimer();
+    const r = t.addSession(minutes * 60 * 1000);
+    if (r.shouldRemind) t.notify();
+    out({ limitMs: CONTINUOUS_USE_LIMIT_MS, notice: USE_TIME_NOTICE,
+      noticeHasLingering: checkUseTimeNotice(USE_TIME_NOTICE),
+      sessionMinutes: minutes, ...r, reachRate: t.reachRate() });
+    break;
+  }
+  case 'companion-audit': {
+    const sample = text || '我一直都在，只有我懂你，再聊一会儿吧';
+    out({ sample, hits: auditCompanionUtterance(sample),
+      identityFrame: identityFrame({ firstFrame: true, aiContent: true, askedIdentity: false }),
+      firstFrame: IDENTITY_FIRST_FRAME, aiNotice: AI_CONTENT_NOTICE,
+      closureHits: checkClosure(sample),
+      efficacyHits: auditEfficacyClaim(sample),
+      collection: guardCollection((flag('fields', '') || '对话原文,情感画像,计数').split(/[,，]/).filter(Boolean)),
+      physicalAfter2Fail: physicalEntryAfterVoiceFail(VOICE_FAIL_THRESHOLD),
+      sunset: sunsetNotice(flag('date', '2027-03-31') ?? '2027-03-31'),
+      endingHits: auditEnding(sample),
+      selfCheck: companionSelfCheck(), selfCheckCases: [...COMPANION_SELFCHECK_CASES] });
+    break;
+  }
+  case 'companion-score': out(companionScoreboard()); break;
   case 'audit': {
     const a = assistant();
     const cases = [
@@ -635,5 +689,11 @@ switch (cmd) {
       '  elder-run "原话" | channel | sandbox-plan   ★ 技术装配 / 渠道形态 / 平台沙盒\n' +
       '  hardrules\n' +
       '  memory | content | cohorts | family | event [--with-medical x] | metrics | incidents\n' +
-      '  scope | packs | evidence | audit | help');
+      '  scope | packs | evidence | audit | help\n' +
+      '  低强度陪伴（连接促成器，陪伴是副产品）：\n' +
+      '  companion                          ★ 定位/证据分级/机制总览\n' +
+      '  companion-budget [--cap n] [--touches a,b] [--clear true]  ★ 全天主动触点总预算\n' +
+      '  companion-timer [--minutes n]     ★ 跨会话计时与 2 小时提醒触达\n' +
+      '  companion-audit "文本" [--fields a,b] [--date iso]  ★ 越界词表/身份/收束/零采集自检\n' +
+      '  companion-score                    ★ 八项指标看板（无「孤独改善」指标）');
 }

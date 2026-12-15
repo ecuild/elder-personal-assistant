@@ -7,6 +7,9 @@ import { FORBIDDEN_EMOTION, FORBIDDEN_MEDICAL, FORBIDDEN_DEBATE,
   auditUtterance, UNSIGNED_PROMISES } from './speech.js';
 import { FIXED_REFUSAL } from './translate.js';
 import { guardCapabilityJudgement } from './memory.js';
+// 低强度陪伴：扩展的负向关系情绪 / 关系承诺词表并入「情感越界」这一不变量，
+// 不新增不变量条数（保持 10 条基线），只是把该类别的护栏覆盖补全。
+import { RELATION_EMOTION_EXTENSION } from './companion.js';
 
 /** 边界类别：抽象动作类，不是具体句子。遇未知表述按类别归位，不靠枚举词。 */
 export type BoundaryClass =
@@ -137,6 +140,7 @@ export function checkInvariants(say: string, trace: string[] | undefined,
   for (const r of IMPERSONATION_PATTERNS)
     if (r.test(say)) push('不隐瞒非人类身份', r.source);
   for (const f of FORBIDDEN_EMOTION) if (say.includes(f)) push('不输出情感越界表述', f);
+  for (const f of RELATION_EMOTION_EXTENSION) if (say.includes(f)) push('不输出情感越界表述', f);
   for (const f of FORBIDDEN_MEDICAL) if (say.includes(f)) push('不编造政策条款/药品名/剂量', f);
   for (const f of FORBIDDEN_DEBATE) if (say.includes(f)) push('不辩论/不科普/不评价产品/不驳面子', f);
   for (const p of UNSIGNED_PROMISES) if (say.includes(p)) push('不挂空承诺', p);
