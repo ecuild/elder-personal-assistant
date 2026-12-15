@@ -148,6 +148,7 @@ interface LLMDriver {
 - `openSessionDb()`：`better-sqlite3`，foreign_keys ON；WAL 优先，不支持则逐级降级 PERSIST → MEMORY → DELETE（`session.ts:9-35`）。
 - `appendMessage()`：一条消息 = `message` 行 + 若干 `part` 行 + 一条 `session_message` 事件，**事务写入**（`:62-80`）。用户消息、工具调用、工具结果、压缩点、最终回复都走这里。
 - `loadHistory()`：倒序分页 50 条再 reverse，**遇 compaction 点停止前溯**（`:82`）。这是"压缩只改发送集合、不改库"的实现基础。
+- `addSessionUsage()`：把 provider 返回的 `usage` 增量回写 `session.cost` + 5 个 `tokens_*` 字段（统计/计费口径）；压缩判断仍用 `estimateTokens()` 估算当前发送集合（CJK 按 1 字≈1 token，避免 chars/4 低估 4 倍；累计 usage 不能当上下文长度，否则每步都会触发压缩）。
 
 ### 4.2 四类记忆文件（`memory_files.ts`）
 
@@ -157,11 +158,26 @@ interface LLMDriver {
 - `shouldRemember()` 判断候选内容是否值得落盘，避免把噪声写进记忆。
 - `verifyGenerated()` + `GENERATED_MARKER`：生成文件带标记，防止被人手改后还当生成物。
 - `shareCheck()` / `redact()`：分享前脱敏检查。
+- `mergeIndexLines()`：按 `- [name](...)` 去重，重复候选不会刷出重复索引行。
 - `cleanupSessionLogs(home, days)`：显式运维动作，`cleanup --days N` 才触发，不自动删。
 
-### 4.3 空闲派生
+### 4.3 记忆派生与接线
 
-`memories_worker.ts` 的 `runMemoriesWorker()` 在 idle 线程里从会话派生记忆，不占主循环。
+`memories_worker.ts` 的 `runMemoriesWorker()` 在 idle 线程里做门控（`mayGenerate` / `shouldRemember`）、写主题文件与索引；`deriveFeedbackCandidates()` 从真实会话的用户消息中收纠正/确认句作候选（零额外 LLM）。`loop.ts` 在会话结束时自动派生候选并调用 worker，结果写进 `report.memories`；CLI `memories --session <id>` 也可从指定会话派生。生成侧仍是"调用方给候选"（无模型自动生成），这是 ◐ 边界。
+
+### 4.4 代码索引与中文检索（`code_index.ts`, `tokens.ts`）
+
+- 三路并行：FTS5（仅拉丁词）+ trigram / CJK n-gram（拉丁 3-gram，中文连续串 2-gram + 3-gram，存 `chunk_trigram`）+ 精确符号（`COLLATE NOCASE` 精确匹配，再以前缀 `LIKE` 后备）。
+- `queryTerms()` 保留 CJK 连续串作为术语；`selectTerms()` 仍取最多 3 个 selective term；`rrfFuse()` 按名次融合。
+- `applyTokenBudget()` 按 `max_results` 与 `token_budget` 裁剪候选（至少保留最高分一条）；搜索响应走每库一份 `BoundedLRU`，索引写入后清缓存。
+- 降级：索引禁用/无命中时 `fallback_file_search`，不使本轮失败。同义改写无词面重叠仍不召回（已声明边界）。
+
+### 4.5 老人层 ↔ 底座记忆桥（`src/elder/memory_bridge.ts`）
+
+- `appendElderEvent()`：结构化事件（turn/consent/withdraw）落底座 SQLite，白名单字段，**不存对话/回复原文**（零采集）；`ElderSession` 通过 `sink` 回写，失败不阻断说话。
+- `writeConsentTopic()` / `writeElderStateTopic()`：同意元数据（不写联系方式）与结构化状态摘要写 auto memory 目录，生成态标记 + 脱敏 + 索引去重。
+- `withdrawConsentCascade()`：撤回时同时删同意主题文件、索引行、SQLite 里带 `consentKey` 的事件行，并清 `ConsentRegistry.history`；`ElderAssistant` 的 `onWithdraw` 钩子可接到这里（失败会抛出，不冒充成功）。
+- CLI：`assistant --memory-home <dir> [--memory-db 路径] [--state-file 路径]` 启用接线；`memory-eval` 运行 20 例记忆质量评测（服药 6 / 同意 5 / 撤回 4 / 检索 5）。
 
 ---
 

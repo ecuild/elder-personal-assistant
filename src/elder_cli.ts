@@ -1,5 +1,8 @@
 #!/usr/bin/env node
 // 老年个人助理内容层命令面：只查内容、跑自检，不执行任何外部动作。
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { ElderAssistant } from './elder/runtime.js';
 import { SPEECH, FORBIDDEN_EMOTION, FORBIDDEN_MEDICAL, FORBIDDEN_DEBATE, AB_PENDING_RULES,
   ONLY_HARD_RULE, BOUNDARY_CONSISTENCY_TARGETS, UNSIGNED_PROMISES, auditPromises } from './elder/speech.js';
@@ -32,6 +35,10 @@ import { roleDescriptor, INVARIANTS, ROLE_PRIORITY, BOUNDARY_POLICY,
   UNKNOWN_POLICY, checkInvariants, ELDER_ASSISTANT_ROLE, INVARIANT_ENFORCEMENT,
   invariantStats } from './elder/role.js';
 import { openSession, persistSession } from './elder/session_store.js';
+import { openSessionDb } from './session.js';
+import { DEFAULT_MEMORIES } from './memory_files.js';
+import { ElderMemoryBridge } from './elder/memory_bridge.js';
+import { runMemoryQuality, MEMORY_EVAL_NOTE } from './elder/memory_eval.js';
 import { RoleAssistant, ManualContentProvider, type ContentProvider,
   type RoleContext } from './elder/role_runtime.js';
 import { IntentRegistry, DEFAULT_MATCHERS } from './elder/intents.js';
@@ -59,6 +66,18 @@ import { COMPANION_POSITION, EVIDENCE_SEPARATION, NO_EFFICACY_CLAIMS, auditEffic
 
 const argv = process.argv.slice(2);
 const cmd = argv[0] ?? 'help';
+/** 源码运行（src/）与打包运行（dist/elder/）层级不同：向上找 schema.sql，不写死层级 */
+function findSchemaPath(): string {
+  let dir = path.dirname(fileURLToPath(import.meta.url));
+  for (let i = 0; i < 6; i++) {
+    const p = path.join(dir, 'schema.sql');
+    if (fs.existsSync(p)) return p;
+    const up = path.dirname(dir);
+    if (up === dir) break;
+    dir = up;
+  }
+  return path.join(process.cwd(), 'schema.sql');
+}
 const flag = (n: string, def?: string) => {
   const i = argv.indexOf(`--${n}`);
   return i >= 0 ? (argv[i + 1] ?? def) : def;
@@ -154,6 +173,11 @@ switch (cmd) {
     retention: RETENTION, authorityChange: AUTHORITY_CHANGE,
     exitAssets: EXIT_ASSETS, withdrawalSpeech: WITHDRAWAL_SPEECH,
     deletionConfirm: DELETION_CONFIRM }); break;
+  case 'memory-eval': {
+    const r = runMemoryQuality();
+    out({ ...r, note: MEMORY_EVAL_NOTE });
+    break;
+  }
   case 'content': out({ localOperas: LOCAL_OPERAS, outOfFirstRelease: OUT_OF_FIRST_RELEASE,
     threeBans: THREE_BANS, stopProactive: STOP_PROACTIVE, stopRule: STOP_RULE,
     giftLedger: GIFT_LEDGER, nightRules: NIGHT_RULES, lightIsHardware: LIGHT_IS_HARDWARE,
@@ -198,6 +222,17 @@ switch (cmd) {
     // --model 单模型助手；--orchestra 本地小模型 + 云端大模型级联（两者都只做意图分类）。
     // --state-file 用 ElderSession 维持跨进程会话（首帧/复述阶梯/2h 计时/预算/EXIT）；不存对话原文。
     const stateFile = flag('state-file');
+    // --memory-home 启用老人层 ↔ 底座记忆 接线：结构化事件落 SQLite（零采集）、
+    // 同意/状态主题文件落记忆目录（--memory-db 可覆盖 SQLite 路径）
+    const openBridge = () => {
+      const memoryHome = flag('memory-home');
+      if (!memoryHome) return { bridge: undefined as ElderMemoryBridge | undefined, close: () => {} };
+      const dbFile = flag('memory-db', path.join(memoryHome, 'elder_sessions.sqlite'))!;
+      const mem = openSessionDb(dbFile, findSchemaPath());
+      const bridge = new ElderMemoryBridge({ home: memoryHome, cfg: DEFAULT_MEMORIES, db: mem.db,
+        sessionId: flag('session-id', 'elder'), cwd: process.cwd() });
+      return { bridge, close: () => mem.close() };
+    };
     if (wantsOrchestra) {
       try {
         const { createTwoTier, resolveOrchestraIds } = await import('./elder/orchestra.js');
@@ -206,15 +241,18 @@ switch (cmd) {
         const cwd = process.cwd();
         const ids = resolveOrchestraIds({ codexHome, cwd });
         const classifier = await createTwoTier({ codexHome, cwd });
-        const session = stateFile ? openSession(stateFile) : undefined;
+        const { bridge, close } = openBridge();
+        const session = stateFile ? openSession(stateFile, bridge) : undefined;
         const d = elderDriver({ classifier, context: parseContext() as any, session });
         const reply = await d.assist(text);
         if (session) persistSession(session, stateFile);
+        close();
         const desc = d.descriptor();
         out({ entry: 'ElderRoleDriver.assist() --orchestra', mode: desc.mode,
           classifier: desc.classifier, strategy: 'cascade',
           localProfile: ids.local, cloudProfile: ids.cloud,
           ...(session ? { stateFile, session: session.stats() } : {}),
+          ...(bridge ? { memoryBridge: { sessionId: bridge.sessionId } } : {}),
           reply, turns: d.turns, modelCalls: d.modelCalls,
           modelFallbacks: d.modelFallbacks, orchestra: desc.orchestra,
           descriptor: desc,
@@ -233,15 +271,18 @@ switch (cmd) {
         const { elderDriver } = await import('./elder/bridge.js');
         const r = await createLLMV2({ codexHome: process.env.CODEX_HOME ?? `${process.env.HOME}/.codex`,
           cwd: process.cwd() });
-        const session = stateFile ? openSession(stateFile) : undefined;
+        const { bridge, close } = openBridge();
+        const session = stateFile ? openSession(stateFile, bridge) : undefined;
         const d = elderDriver({ classifier: new LlmIntentClassifier(r.driver),
           context: parseContext() as any, session });
         const reply = await d.assist(text);
         if (session) persistSession(session, stateFile);
+        close();
         out({ entry: 'ElderRoleDriver.assist() --model', mode: d.descriptor().mode,
           classifier: d.descriptor().classifier,
           profile: r.profile.id, wire: r.profile.wire,
           ...(session ? { stateFile, session: session.stats() } : {}),
+          ...(bridge ? { memoryBridge: { sessionId: bridge.sessionId } } : {}),
           reply, turns: d.turns, modelCalls: d.modelCalls,
           modelFallbacks: d.modelFallbacks, descriptor: d.descriptor(),
           note: '模型只做意图分类；硬拦截在模型之前，文案由已登记话术库供给' });
@@ -252,13 +293,16 @@ switch (cmd) {
       }
       break;
     }
-    if (stateFile) {
-      const session = openSession(stateFile);
+    const { bridge, close } = openBridge();
+    if (stateFile || bridge) {
+      const session = openSession(stateFile, bridge);
       const { firstFrame: _ff, continuousUseDue: _ud, touchBudgetExhausted: _te, ...rest } =
         parseContext() as any;
       const decision = session.turn(text, rest);
-      persistSession(session, stateFile);
-      out({ entry: 'ElderSession.turn()', stateFile,
+      if (stateFile) persistSession(session, stateFile);
+      close();
+      out({ entry: 'ElderSession.turn()', ...(stateFile ? { stateFile } : {}),
+        ...(bridge ? { memoryBridge: { sessionId: bridge.sessionId } } : {}),
         session: session.stats(), result: decision, role: session.assistant.role().id,
         note: '会话驱动：首帧身份/复述阶梯/2h 计时/主动触点预算/EXIT 即时收束；状态文件不存对话原文与回复原文' });
     } else {
@@ -707,7 +751,8 @@ switch (cmd) {
     out('老年个人助理内容资产命令面（只谈内容）：\n' +
       '  say "老人原话" [--cohort active|mild-disability|lonely-depressive|dementia] [--signals secrecy,transfer] [--first-use x] [--withdraw x]\n' +
       '  speech | translations | translate "书面术语" | shield --signals transfer,secrecy\n' +
-      '  assistant "任意原话" [--state-file 路径]  ★ 推荐统一入口（角色守卫 + 首发实例）；带状态文件走 ElderSession 会话驱动\n' +
+      '  assistant "任意原话" [--state-file 路径] [--memory-home 目录]  ★ 推荐统一入口（角色守卫 + 首发实例）；带状态文件走 ElderSession 会话驱动\n' +
+      '                              --memory-home 启用老人层↔底座记忆接线：结构化事件落 SQLite（零采集）+ 同意/状态主题文件\n' +
       '  assistant "任意原话" --model  ★ 助手模式：须配模型端点，模型只做意图分类\n' +
       '  assistant "任意原话" --orchestra  ★ 二模型级联：本地小模型 + 云端大模型\n' +
       '  model-status                 ★ 护栏/助手模式、编排配置与接线条件\n' +
@@ -720,7 +765,7 @@ switch (cmd) {
       '  evidence-guard | incidents-runtime | last-grid  ★ 证据等级门控 / 事故运行时 / 最后一格\n' +
       '  elder-run "原话" | channel | sandbox-plan   ★ 技术装配 / 渠道形态 / 平台沙盒\n' +
       '  hardrules\n' +
-      '  memory | content | cohorts | family | event [--with-medical x] | metrics | incidents\n' +
+      '  memory | memory-eval | content | cohorts | family | event [--with-medical x] | metrics | incidents\n' +
       '  scope | packs | evidence | audit | help\n' +
       '  低强度陪伴（连接促成器，陪伴是副产品）：\n' +
       '  companion                          ★ 定位/证据分级/机制总览\n' +

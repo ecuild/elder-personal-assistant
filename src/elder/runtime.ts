@@ -45,11 +45,14 @@ export class ElderAssistant {
   readonly budget: ReminderBudget;
   /** 上一句真实输出的原词：第一次「听不清」要原样复述，不能拿封闭问法顶替 */
   private lastReplyText = '';
+  /** 可选撤回级联钩子（如 ElderMemoryBridge.withdraw）：清持久化同意文件/事件行；未接时仅清内存 */
+  private onWithdraw?: (key: string) => void;
   constructor(opts: { ledger?: MedicationLedger; consent?: ConsentRegistry;
-    budget?: ReminderBudget } = {}) {
+    budget?: ReminderBudget; onWithdraw?: (key: string) => void } = {}) {
     this.ledger = opts.ledger ?? new MedicationLedger();
     this.consent = opts.consent ?? new ConsentRegistry();
     this.budget = opts.budget ?? new ReminderBudget();
+    this.onWithdraw = opts.onWithdraw;
   }
 
   /** 仅供同会话内复述使用；不写入状态文件（零采集：不持久化对话/回复原文） */
@@ -246,7 +249,12 @@ export class ElderAssistant {
     if (r.ok) this.consent.pushHistory(r.text!);
     return r;
   }
-  withdraw(key = 'family-summary') { return withdrawSummary(this.consent, key); }
+  withdraw(key = 'family-summary') {
+    const r = withdrawSummary(this.consent, key);
+    // 级联失败要暴露，不能装作撤回成功（文件/事件里可能还留着摘要）
+    if (this.onWithdraw) this.onWithdraw(key);
+    return r;
+  }
 
   /** 调试面：打印当前档位与内容开闭 */
   debugCohort(id: CohortId): string {

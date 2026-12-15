@@ -41,6 +41,24 @@ export function writeIndex(dir: string, content: string): { ok: boolean; error?:
   return { ok: true };
 }
 
+/** 合并索引行：按主题名 `- [name](...)` 去重（后写覆盖先写），避免重复候选刷出重复行 */
+export function mergeIndexLines(prev: string[], next: string[]): string[] {
+  const keyOf = (line: string) => {
+    const m = line.match(/^- \[([^\]]+)\]/);
+    return m ? m[1] : line;
+  };
+  const order: string[] = [];
+  const map = new Map<string, string>();
+  for (const line of [...prev, ...next]) {
+    const l = line.trim();
+    if (!l) continue;
+    const k = keyOf(l);
+    if (!map.has(k)) order.push(k);
+    map.set(k, l);
+  }
+  return order.map(k => map.get(k)!);
+}
+
 /** frontmatter 官方确认字段：type、modified（ISO 8601）。name/description 可用但未获官方确认 */
 export function readTopic(p: string): TopicFile {
   const raw = fs.readFileSync(p, 'utf8');

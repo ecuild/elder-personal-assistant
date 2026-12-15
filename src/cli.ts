@@ -11,7 +11,7 @@ import { openIndex, indexChunk, search, respectsIgnore } from './code_index.js';
 import { initTreeSitter, chunkFile } from './chunker.js';
 import { loadIgnore, runTool } from './tools.js';
 import { runLoop, DeterministicDriver, OpenAICompatibleDriver, DEFAULT_TOOLS } from './loop.js';
-import { runMemoriesWorker } from './memories_worker.js';
+import { runMemoriesWorker, deriveFeedbackCandidates } from './memories_worker.js';
 import { buildChain } from './instructions.js';
 import { mcpDebugLine, verifyRestoreCopy } from './mcp.js';
 import { shareCheck, verifyGenerated, cleanupSessionLogs } from './memory_files.js';
@@ -274,12 +274,23 @@ async function main() {
       break;
     }
     case 'memories': {
-      const r = runMemoriesWorker({ home: codexHome, cfg: c.memories, threads: [
-        { sessionId: 's1', transcript: '', idleMs: 120000,
+      // 默认 smoke：固定候选验证门控/落盘；--session <id> 从真实会话记录派生 feedback 候选
+      let thread: any = { sessionId: 's1', transcript: '', idleMs: 120000,
+        rateLimitRemainingPercent: 100, usedExternalContext: false,
+        suggested: [{ name: 'cli-smoke', type: 'feedback',
+          body: '确认过：就这样做，不要跳过测试' }] };
+      const sid = arg('session');
+      if (sid) {
+        const { db, close } = openSessionDb(dbPath, SCHEMA);
+        const hist = loadHistory(db, sid, { page: 200 });
+        close();
+        const msgs = hist.flatMap((m: any) => m.parts.filter((p: any) => p.type === 'text')
+          .map((p: any) => ({ role: String(m.data.role ?? 'user'), text: String(p.text ?? '') })));
+        thread = { sessionId: sid, transcript: '', idleMs: 120000,
           rateLimitRemainingPercent: 100, usedExternalContext: false,
-          suggested: [{ name: 'cli-smoke', type: 'feedback',
-            body: '确认过：就这样做，不要跳过测试' }] },
-      ] });
+          suggested: deriveFeedbackCandidates(msgs) };
+      }
+      const r = runMemoriesWorker({ home: codexHome, cfg: c.memories, threads: [thread] });
       out(r); break;
     }
     default:

@@ -2,7 +2,7 @@
 // 不存对话原文与回复原文；损坏或版本不符时按新会话处理，不阻断说话。
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { ElderSession, type ElderSessionSnapshot } from './session.js';
+import { ElderSession, type ElderSessionSnapshot, type ElderMemorySink } from './session.js';
 
 export function loadSessionSnapshot(file: string): ElderSessionSnapshot | undefined {
   const target = path.resolve(file);
@@ -23,8 +23,8 @@ export function saveSessionSnapshot(file: string, snap: ElderSessionSnapshot): v
   renameSync(tmp, target);
 }
 
-export function openSession(file?: string): ElderSession {
-  const s = new ElderSession();
+export function openSession(file?: string, sink?: ElderMemorySink): ElderSession {
+  const s = new ElderSession(sink ? { sink } : {});
   if (file) s.restore(loadSessionSnapshot(file));
   return s;
 }

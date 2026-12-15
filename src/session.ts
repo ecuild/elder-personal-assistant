@@ -59,6 +59,22 @@ export function nextSeq(db: Database.Database, sessionId: string): number {
   return r.n;
 }
 
+export interface SessionUsage {
+  input?: number; output?: number; reasoning?: number;
+  cacheRead?: number; cacheWrite?: number; cost?: number;
+}
+
+/** 回写 provider 返回的 usage 到 session 表（cost + 5 个 token 字段）；只做增量累加 */
+export function addSessionUsage(db: Database.Database, sessionId: string, u: SessionUsage): void {
+  const n = (x: unknown) => (Number.isFinite(Number(x)) && Number(x) > 0 ? Math.floor(Number(x)) : 0);
+  const cost = Number.isFinite(Number(u.cost)) && Number(u.cost) > 0 ? Number(u.cost) : 0;
+  if (!n(u.input) && !n(u.output) && !n(u.reasoning) && !n(u.cacheRead) && !n(u.cacheWrite) && !cost) return;
+  db.prepare(`UPDATE session SET tokens_input=tokens_input+?, tokens_output=tokens_output+?,
+      tokens_reasoning=tokens_reasoning+?, tokens_cache_read=tokens_cache_read+?,
+      tokens_cache_write=tokens_cache_write+?, cost=cost+?, time_updated=? WHERE id=?`)
+    .run(n(u.input), n(u.output), n(u.reasoning), n(u.cacheRead), n(u.cacheWrite), cost, Date.now(), sessionId);
+}
+
 export function appendMessage(db: Database.Database, o: {
   id: string; sessionId: string; data: Record<string, unknown>;
   parts: Array<{ id: string; data: Record<string, unknown> }>;

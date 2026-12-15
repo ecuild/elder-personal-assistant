@@ -28,11 +28,24 @@ export type ElderSessionSnapshot = {
   ledger?: ReturnType<MedicationLedger['snapshot']>;
 };
 
+/** 会话回写事件：只含结构化判定，不含老人原话与回复原文（零采集） */
+export interface ElderTurnEvent {
+  turns: number;
+  intent?: string;
+  intercepted: boolean;
+  downgraded: boolean;
+  humanConnection: boolean;
+  violations: number;
+}
+export interface ElderMemorySink { onTurn(e: ElderTurnEvent): void; }
+
 export type ElderSessionOptions = {
   assistant?: RoleAssistant;
   budget?: ProactiveTouchBudget;
   timer?: ContinuousUseTimer;
   clock?: () => number;
+  /** 可选接线：把每轮结构化事件写入底座（如 ElderMemoryBridge）；失败不阻断说话 */
+  sink?: ElderMemorySink;
 };
 
 export class ElderSession {
@@ -40,6 +53,7 @@ export class ElderSession {
   readonly budget: ProactiveTouchBudget;
   readonly timer: ContinuousUseTimer;
   private clock: () => number;
+  private sink?: ElderMemorySink;
   private active = false;
   private turns = 0;
   private lastAtMs = 0;
@@ -51,6 +65,7 @@ export class ElderSession {
     this.budget = opts.budget ?? new ProactiveTouchBudget(DEFAULT_TOUCH_CAP);
     this.timer = opts.timer ?? new ContinuousUseTimer();
     this.clock = opts.clock ?? (() => Date.now());
+    this.sink = opts.sink;
   }
 
   get isActive(): boolean { return this.active; }
@@ -140,6 +155,17 @@ export class ElderSession {
     if (!touchBudgetExhausted && decision.intent === 'human-connection' && decision.say.trim()) {
       this.budget.record('连接促成', now);
       sessionTrace.push('session: 连接促成已发出 → 扣一次主动触点预算');
+    }
+
+    // 接线回写：只送结构化判定（不送 input/say），失败不阻断本轮说话
+    if (this.sink) {
+      try {
+        this.sink.onTurn({ turns: this.turns + 1, intent: decision.intent,
+          intercepted: decision.intercepted, downgraded: decision.downgraded,
+          humanConnection: decision.humanConnection, violations: decision.violations.length });
+      } catch {
+        sessionTrace.push('session: memory-bridge 写入失败（不阻断本轮说话）');
+      }
     }
 
     this.turns++;

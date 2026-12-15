@@ -5,7 +5,10 @@ import type Database from 'better-sqlite3';
 import { buildChain, INIT_ORDER, assembleInitialInstruction, InstructionState,
   NestedDiscovery } from './instructions.js';
 import { loadIndex, memoryDir, type MemoriesConfig } from './memory_files.js';
-import { loadHistory, appendMessage, writeCompaction, loopDone } from './session.js';
+import { loadHistory, appendMessage, writeCompaction, loopDone, addSessionUsage,
+  type SessionUsage } from './session.js';
+import { estimateTokens } from './tokens.js';
+import { runMemoriesWorker, deriveFeedbackCandidates } from './memories_worker.js';
 import { isOverflow, shouldPrecheck, RetryOnce, HeldSummary, summaryPrompt,
   LocalNativeCompactor, nativeCompactWithRetry, nativeCheckpointUsable,
   runWithProviderRetry, type CompactionConfig, type NativeCheckpoint } from './compaction.js';
@@ -18,7 +21,7 @@ import type { MCPServer } from './config_layer.js';
 import type { ModelCaps } from './compaction.js';
 
 export interface ToolCall { name: string; input: Record<string, unknown>; }
-export interface DriverReply { content: string; toolCalls: ToolCall[]; }
+export interface DriverReply { content: string; toolCalls: ToolCall[]; usage?: SessionUsage; }
 export interface LLMDriver { chat(messages: Array<{ role: string; content: string }>, tools: string[]): Promise<DriverReply>; }
 
 /** 离线驱动：按任务产出 agentic search 形态的工具序列，最后 stop。用于端到端自测与 CI */
@@ -54,9 +57,21 @@ export class OpenAICompatibleDriver implements LLMDriver {
     if (!r.ok) throw new Error(`llm ${r.status}`);
     const j: any = await r.json();
     const c = j.choices?.[0]?.message?.content ?? '';
+    // 官方 usage 字段回写：prompt/completion tokens + cached tokens + reasoning tokens（若有）
+    const u = j.usage ?? {};
+    const raw: SessionUsage = {
+      input: u.prompt_tokens, output: u.completion_tokens,
+      reasoning: u.completion_tokens_details?.reasoning_tokens ?? 0,
+      cacheRead: u.prompt_tokens_details?.cached_tokens ?? u.cache_read_input_tokens ?? 0,
+      cacheWrite: 0,
+      ...(typeof u.cost === 'number' ? { cost: u.cost } : {}),
+    };
+    const hasUsage = [raw.input, raw.output, raw.reasoning, raw.cacheRead, raw.cost]
+      .some(v => Number.isFinite(Number(v)) && Number(v) > 0);
     try { const p = JSON.parse(c);
-      return { content: p.content ?? '', toolCalls: Array.isArray(p.toolCalls) ? p.toolCalls : [] }; }
-    catch { return { content: c, toolCalls: [] }; }
+      return { content: p.content ?? '', toolCalls: Array.isArray(p.toolCalls) ? p.toolCalls : [],
+        ...(hasUsage ? { usage: raw } : {}) }; }
+    catch { return { content: c, toolCalls: [], ...(hasUsage ? { usage: raw } : {}) }; }
   }
 }
 
@@ -77,6 +92,10 @@ export interface LoopOptions {
   nativeCompactor?: import('./compaction.js').NativeCompactorPort;
   providerPort?: import('./compaction.js').ProviderPort;
   providerName?: string; modelName?: string;
+  /** 记忆生成限流/上下文排除（Codex 语义）；默认 100 / false */
+  rateLimitRemainingPercent?: number; usedExternalContext?: boolean;
+  /** 记忆门控证据：候选可从 repo 文本或 git log 推导时拒绝写入 */
+  repoText?: string; gitLog?: string;
 }
 
 export interface LoopReport {
@@ -88,6 +107,8 @@ export interface LoopReport {
   externalDirDefault: string;
   nativeCheckpoint: NativeCheckpoint | null; nativePortable: boolean | null;
   providerRetry: number | null;
+  tokenUsage: { input: number; output: number; reasoning: number; cacheRead: number; cacheWrite: number; cost: number };
+  memories?: { generated: number; written: number; skipped: number; rejected: number };
 }
 
 /** 主循环：每步落盘、遇权限拒绝写回、压缩只改发送集合、有界步数 */
@@ -122,7 +143,8 @@ export async function runLoop(o: LoopOptions): Promise<LoopReport> {
     initialLayers: [...INIT_ORDER], nestedSources: [], instructionUpdates: [],
     askDecisions: [], mcp, verifyRun: false,
     externalDirDefault: evaluate(effectiveRules, 'external_directory', '/*'),
-    nativeCheckpoint: null, nativePortable: null, providerRetry: null };
+    nativeCheckpoint: null, nativePortable: null, providerRetry: null,
+    tokenUsage: { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, cost: 0 } };
 
   // provider 以 too long 拒收 → 压缩后重试一次，第二次直接报错（端到端形状）
   if (o.providerPort) {
@@ -193,9 +215,19 @@ export async function runLoop(o: LoopOptions): Promise<LoopReport> {
     ];
     const reply = await o.driver.chat(messages, tools);
     lastFinishedSeq = steps;
+    if (reply.usage) {
+      // provider 真实 usage 回写 session 表；module 计数（cost + 5 个 token 字段）由此才有数据
+      addSessionUsage(o.db, o.sessionId, reply.usage);
+      report.tokenUsage.input += reply.usage.input ?? 0;
+      report.tokenUsage.output += reply.usage.output ?? 0;
+      report.tokenUsage.reasoning += reply.usage.reasoning ?? 0;
+      report.tokenUsage.cacheRead += reply.usage.cacheRead ?? 0;
+      report.tokenUsage.cacheWrite += reply.usage.cacheWrite ?? 0;
+      report.tokenUsage.cost += reply.usage.cost ?? 0;
+    }
 
     // 压缩判定：usable 公式；lastFinished 必须新于最后一条 compaction 消息
-    const tokens = tokenCounts(o.db, o.sessionId, hist);
+    const tokens = tokenCounts(hist);
     if (shouldPrecheck(lastFinishedSeq, compactedSeq)
         && isOverflow(o.compaction, o.model, tokens)) {
       let summary = held.valid(tokens.input, o.sessionId) ? held.get() : undefined;
@@ -267,6 +299,30 @@ export async function runLoop(o: LoopOptions): Promise<LoopReport> {
     }
   }
   report.steps = steps;
+
+  // 记忆生成接线：会话结束（线程空闲）后从真实会话派生候选 → 门控 → 写主题文件与索引
+  if (o.memories.generate_memories) {
+    try {
+      const all = loadHistory(o.db, o.sessionId, { page: 200 });
+      const msgs = all.flatMap(m => m.parts
+        .filter(p => p.type === 'text')
+        .map(p => ({ role: String(m.data.role ?? 'user'), text: String(p.text ?? '') })));
+      const suggested = deriveFeedbackCandidates(msgs);
+      if (suggested.length) {
+        const mr = runMemoriesWorker({
+          home: o.codexHome, cfg: o.memories,
+          threads: [{ sessionId: o.sessionId, transcript: '', idleMs: 60_000,
+            rateLimitRemainingPercent: o.rateLimitRemainingPercent ?? 100,
+            usedExternalContext: o.usedExternalContext ?? false, suggested }],
+          evidence: { repoText: o.repoText, gitLog: o.gitLog },
+        });
+        report.memories = { generated: mr.generated, written: mr.written,
+          skipped: mr.skipped.length, rejected: mr.rejected.length };
+      }
+    } catch (e) {
+      report.memories = { generated: 0, written: 0, skipped: 1, rejected: 0 };
+    }
+  }
   return report;
 }
 
@@ -280,15 +336,10 @@ function resourceOfAction(name: string, input: Record<string, unknown>): string 
   }
 }
 
-function tokenCounts(db: Database.Database, sessionId: string,
-                     hist: Array<{ parts: any[] }>) {
-  const s = db.prepare(`SELECT tokens_input,tokens_output,tokens_cache_read,tokens_cache_write
-                        FROM session WHERE id=?`).get(sessionId) as any;
-  const chars = hist.reduce((n, m) => n + m.parts.reduce((k: number, p: any) =>
-    k + String(p.text ?? p.output ?? '').length, 0), 0);
-  const est = Math.ceil(chars / 4);   // 粗估算仅用于压缩决策，不用于计费
-  return { input: est + (s?.tokens_input ?? 0), output: s?.tokens_output ?? 0,
-    cacheRead: s?.tokens_cache_read ?? 0, cacheWrite: s?.tokens_cache_write ?? 0 };
+/** 压缩触发用「当前发送集合」的 CJK 感知估算；session 表累计 usage 只做统计/计费，不能当上下文长度（否则每步都会超限） */
+function tokenCounts(hist: Array<{ parts: any[] }>) {
+  const text = hist.map(m => m.parts.map(p => String(p.text ?? p.output ?? '')).join('\n')).join('\n');
+  return { input: estimateTokens(text), output: 0, cacheRead: 0, cacheWrite: 0 };
 }
 
 async function summarize(driver: LLMDriver, messages: Array<{ role: string; content: string }>,

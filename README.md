@@ -66,7 +66,7 @@ npm run elder -- audit
 
 内容层自己不直接"说话"，而是接进一台真设备：
 
-- **agent 工程底座**：完整的会话、代码索引（SQLite + FTS5）、权限求值、沙盒策略、记忆与压缩、MCP——这套底座本身就能独立跑 `init / index / run / llm / verify / fork / memories` 等一整套命令。
+- **agent 工程底座**：完整的会话、代码索引（SQLite + FTS5 + 中文 n-gram + 精确符号，RRF 融合）、权限求值、沙盒策略、记忆与压缩、MCP——这套底座本身就能独立跑 `init / index / run / llm / verify / fork / memories` 等一整套命令；`usage` 回写、记忆派生已接入 loop。
 - **接进 agent loop**：通过 `LLMDriver` 契约把角色层接到底座的运行循环，底座的执行逻辑一行没改。
 - **OS 播报仲裁**：模块输出的是"动作码 + 待播报文案"，播报队列按 `S0 > S4` 抢占——一条急呼事件（S0）可以完全旁路模型、`driverCalls = 0`，还能把正在排队的普通话挤掉。**写好一句话，不等于它会播出来。**
 - **渠道形态**：同一份内容按"家庭 / 机构"两种形态裁剪，机构形态下某些资产整体失效。
@@ -173,7 +173,7 @@ const driver = elderDriver();
 
 统一入口 `npm run elder -- <命令>`。除 `help` 外都输出 JSON。
 
-**对话与内容**：`assistant`（推荐，可加 `--model` / `--orchestra`；`--state-file 路径` 走 `ElderSession` 会话驱动：首帧身份、原词复述阶梯、2 小时计时、触点预算、EXIT 即时收束，状态文件不存对话原文）、`say`、`role-say`、`translate`、`speech`、`translations`、`shield --signals …`
+**对话与内容**：`assistant`（推荐，可加 `--model` / `--orchestra`；`--state-file 路径` 走 `ElderSession` 会话驱动：首帧身份、原词复述阶梯、2 小时计时、触点预算、EXIT 即时收束，状态文件不存对话原文；`--memory-home 目录` 启用老人层↔底座记忆接线：结构化事件落 SQLite、同意/状态主题文件、撤回级联）、`say`、`role-say`、`translate`、`speech`、`translations`、`shield --signals …`、`memory-eval`（20 例记忆质量评测）
 
 **查资产**：`role`、`intents`、`memory`、`content`、`cohorts`、`family`、`metrics`、`packs`、`evidence`、`scope`、`incidents`
 
