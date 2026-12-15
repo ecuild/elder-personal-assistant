@@ -68,6 +68,8 @@ export class ElderRoleDriver implements LLMDriver {
       broadcast: decision.broadcast, modelUsed });
     // toolCalls 恒为空：内容层只返回「该听到的内容 + 可审计轨迹」，不执行动作。
     // 需要执行能力时由外部按 §9 归属接线，不由角色层偷偷获得。
+    // 首帧身份句只在会话首轮出现：置位用后即复位，避免每轮重复念。
+    if (this.context.firstFrame) this.context = { ...this.context, firstFrame: false };
     return { content: d.say, toolCalls: this.emitToolCalls ? [] : [] };
   }
   /** 护栏自检入口（CI / 内容资产验收），不是助手：不接模型、不接端点 */
@@ -99,7 +101,8 @@ export class ElderRoleDriver implements LLMDriver {
       actions: this.actions.length,
       queueDecisions: this.queue.log.length,
       suppressed: this.suppressed().length,
-      s0Bypass: 'osS0Event() 不经过 chat，agent 只收「事件已闭环」摘要' };
+      s0Bypass: 'osS0Event() 不经过 chat，agent 只收「事件已闭环」摘要',
+      companionSession: 'ctx.firstFrame（会话首帧身份句，用后复位）/ ctx.continuousUseDue（2h 提醒）/ ctx.touchBudgetExhausted（触点预算用尽降档）——置位即生效' };
   }
 }
 

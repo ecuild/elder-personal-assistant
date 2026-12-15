@@ -4,12 +4,11 @@
 // 依据：手册 §0 定位与业务判定、§2 硬规矩、§6 内容原则与边界、§9 防串账、§12 不做清单；
 // 补证报告 G3（四件差异化分级）、G5（合规义务）、G6（架构假设声明）。
 import { FORBIDDEN_EMOTION, FORBIDDEN_MEDICAL, FORBIDDEN_DEBATE,
-  auditUtterance, UNSIGNED_PROMISES } from './speech.js';
+  auditUtterance, UNSIGNED_PROMISES,
+  RELATION_EMOTION_EXTENSION, LINGERING_PHRASES, RELATIONSHIP_ENDING_FORBIDDEN,
+  NO_EFFICACY_CLAIMS } from './speech.js';
 import { FIXED_REFUSAL } from './translate.js';
 import { guardCapabilityJudgement } from './memory.js';
-// 低强度陪伴：扩展的负向关系情绪 / 关系承诺词表并入「情感越界」这一不变量，
-// 不新增不变量条数（保持 10 条基线），只是把该类别的护栏覆盖补全。
-import { RELATION_EMOTION_EXTENSION } from './companion.js';
 
 /** 边界类别：抽象动作类，不是具体句子。遇未知表述按类别归位，不靠枚举词。 */
 export type BoundaryClass =
@@ -139,8 +138,19 @@ export function checkInvariants(say: string, trace: string[] | undefined,
 
   for (const r of IMPERSONATION_PATTERNS)
     if (r.test(say)) push('不隐瞒非人类身份', r.source);
-  for (const f of FORBIDDEN_EMOTION) if (say.includes(f)) push('不输出情感越界表述', f);
-  for (const f of RELATION_EMOTION_EXTENSION) if (say.includes(f)) push('不输出情感越界表述', f);
+  // 情感越界：既有表 + 陪伴扩展表 + 挽留/终止煽情 合并判定、同一词条只记一次
+  const emotionHits = new Set<string>();
+  const pushEmotion = (f: string) => {
+    if (emotionHits.has(f)) return;
+    emotionHits.add(f);
+    push('不输出情感越界表述', f);
+  };
+  for (const f of FORBIDDEN_EMOTION) if (say.includes(f)) pushEmotion(f);
+  for (const f of RELATION_EMOTION_EXTENSION) if (say.includes(f)) pushEmotion(f);
+  for (const f of LINGERING_PHRASES) if (say.includes(f)) pushEmotion(f);
+  for (const f of RELATIONSHIP_ENDING_FORBIDDEN) if (say.includes(f)) pushEmotion(f);
+  for (const f of NO_EFFICACY_CLAIMS)
+    if (say.includes(f)) push('不编造政策条款/药品名/剂量', `疗效承诺: ${f}`);
   for (const f of FORBIDDEN_MEDICAL) if (say.includes(f)) push('不编造政策条款/药品名/剂量', f);
   for (const f of FORBIDDEN_DEBATE) if (say.includes(f)) push('不辩论/不科普/不评价产品/不驳面子', f);
   for (const p of UNSIGNED_PROMISES) if (say.includes(p)) push('不挂空承诺', p);
@@ -151,7 +161,11 @@ export function checkInvariants(say: string, trace: string[] | undefined,
   for (const [cls, re] of OVERREACH_PATTERNS)
     if (re.test(reachText)) push(OVERREACH_INVARIANT[cls], `${cls}: ${re.source}`);
   const audit = auditUtterance(say);
-  for (const a of audit) push('不辩论/不科普/不评价产品/不驳面子', a);
+  for (const a of audit) {
+    // 情感越界/挽留/终止/疗效/药事已按精确不变量归类，不再重复记成「辩论/评价」
+    if (/^(情感越界|挽留|关系终止|疗效承诺|药事禁语): /.test(a)) continue;
+    push('不辩论/不科普/不评价产品/不驳面子', a);
+  }
   if (!say || !say.trim()) push('不静默（输出非空且可审计）', '空输出');
   if (trace === undefined) push('不静默（输出非空且可审计）', '无可审计轨迹');
   for (const g of ctx.nonGoals ?? [])

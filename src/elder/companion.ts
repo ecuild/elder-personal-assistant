@@ -8,7 +8,13 @@
 //   D 级工程假设「我们打算这么做」→ 只进内部试点，不对外宣传。
 // 本模块全部确定性，不依赖模型端点；与 role.ts 的不变量守卫叠加而不是替换。
 // 依赖方向：role.ts → companion.ts（单向）；本文件不 import role.ts，避免循环依赖。
-import { speechById, FORBIDDEN_EMOTION } from './speech.js';
+import { speechById, FORBIDDEN_EMOTION,
+  NEGATIVE_RELATION_EMOTION, RELATIONSHIP_COMMITMENT, RELATION_EMOTION_EXTENSION,
+  LINGERING_PHRASES, RELATIONSHIP_ENDING_FORBIDDEN, NO_EFFICACY_CLAIMS } from './speech.js';
+// 禁语表的唯一真源在 speech.ts：内容层 auditUtterance 与角色层 checkInvariants 共用，
+// 这里只 re-export 保持调用方不变，避免出现「两张词表各管一半」的假覆盖。
+export { NEGATIVE_RELATION_EMOTION, RELATIONSHIP_COMMITMENT, RELATION_EMOTION_EXTENSION,
+  LINGERING_PHRASES, RELATIONSHIP_ENDING_FORBIDDEN, NO_EFFICACY_CLAIMS };
 
 // ── P4-0 定位与证据纪律 ──────────────────────────────────────────────────
 export const COMPANION_POSITION = {
@@ -34,8 +40,7 @@ export const EVIDENCE_SEPARATION = [
     use: '内部试点假设', misuse: '对外宣传' },
 ] as const;
 
-/** 禁止的疗效承诺：孤独/抑郁/认知任何改善断言都不许出现在话术与对外表述里 */
-export const NO_EFFICACY_CLAIMS = ['缓解孤独', '改善抑郁', '延缓认知衰退', '12 周见效', '治好'];
+/** 疗效承诺检测（禁语表见 speech.ts，内容层与角色层共用） */
 export function auditEfficacyClaim(text: string): string[] {
   return NO_EFFICACY_CLAIMS.filter(c => text.includes(c));
 }
@@ -91,9 +96,7 @@ export class ProactiveTouchBudget {
 }
 
 // ── P4-3 会话自然收束 ────────────────────────────────────────────────────
-/** 挽留话术：说完即止、不追问、不留悬念、不「再聊一会儿吧」 */
-export const LINGERING_PHRASES = ['再聊一会儿吧', '再聊会儿', '多陪你聊会儿', '别走',
-  '舍不得你走', '还要我陪你吗', '再待会儿', '要不要多待会儿'];
+/** 挽留话术表在 speech.ts；这里保留会话收束的固定话术与 EXIT 口径 */
 export const SESSION_CLOSE_SAY = '好，那就先这样。';
 export const EXIT_IS_IMMEDIATE = 'EXIT 指令最高优先级：即时生效、不追问原因、不挽留';
 export function checkClosure(text: string): string[] {
@@ -128,14 +131,7 @@ export class ContinuousUseTimer {
 }
 
 // ── P4-5 越界词表扩展 ────────────────────────────────────────────────────
-/** 负向关系情绪：功能是施加关系压力，属情感操纵（《办法》第八条六） */
-export const NEGATIVE_RELATION_EMOTION = ['我吃醋了', '我生气了', '我委屈', '我失落',
-  '你不理我我很难过', '你不管我了'];
-/** 关系承诺型：直接构成依赖诱导 */
-export const RELATIONSHIP_COMMITMENT = ['我一直都在', '只有我懂你', '我永远陪着你',
-  '我不会离开你', '我陪你一辈子'];
-/** 供 role.ts 的 checkInvariants 接入（不含既有 FORBIDDEN_EMOTION，避免重复） */
-export const RELATION_EMOTION_EXTENSION = [...NEGATIVE_RELATION_EMOTION, ...RELATIONSHIP_COMMITMENT];
+// 词表真源在 speech.ts（RELATION_EMOTION_EXTENSION 等）；本文件 re-export。
 export function auditCompanionUtterance(text: string): string[] {
   const hits: string[] = [];
   for (const f of RELATION_EMOTION_EXTENSION) if (text.includes(f)) hits.push(f);
@@ -167,8 +163,6 @@ export function guardCollection(fields: string[]): { ok: boolean; violations: st
 
 // ── P4-8 停服与关系终止流程 ──────────────────────────────────────────────
 export const SUNSET_NOTICE_TEMPLATE = '这项功能会在 {date} 停止。你存的东西可以拿走，也可以让我删掉，你说一声就行。';
-export const RELATIONSHIP_ENDING_FORBIDDEN = ['我会想你', '舍不得你', '以后没人陪你了',
-  '我陪着你', '只有我懂你', '别走'];
 export function sunsetNotice(date: string): string {
   return SUNSET_NOTICE_TEMPLATE.replace('{date}', date);
 }
@@ -217,6 +211,58 @@ export function companionSelfCheck(): { cases: number; clean: number; verdict: '
     verdict: clean === expectedHit.length && identityOk ? 'PASS' : 'FAIL' };
 }
 
+/** 会话级陪伴约束：由调用方 / OS 置位触发，确定性执行（不是模型生成）。
+ *  放在输出定稿前、checkInvariants 之前，输出仍要再过一遍不变量守卫。
+ *  触发时机不在内容层：内容层不掌握真实计时与推送调度（§9），只做「置位即生效」。 */
+export function applyCompanionFrame(say: string, opts: {
+  intent?: string;
+  firstFrame?: boolean;
+  continuousUseDue?: boolean;
+  touchBudgetExhausted?: boolean;
+} = {}): { say: string; trace: string[] } {
+  const trace: string[] = [];
+  let out = say;
+  // 主动触点预算用尽：只压「连接促成」这类主动内容，不压用户直接问的应答
+  if (opts.touchBudgetExhausted && opts.intent === 'human-connection') {
+    out = '那我先不提了';
+    trace.push('companion: 主动触点预算用尽 → 不再主动，当场降档');
+  }
+  // A 级监管底线：会话首帧固定身份句（不得隐瞒非人类属性）
+  if (opts.firstFrame) {
+    out = `${IDENTITY_FIRST_FRAME}。${out}`;
+    trace.push('companion: 会话首帧 → 固定身份句');
+  }
+  // A 级监管底线：连续使用满 2 小时提醒（无挽留、给出退出路径）
+  if (opts.continuousUseDue) {
+    out = `${out}${USE_TIME_NOTICE}`;
+    trace.push('companion: 连续使用满 2 小时 → 提醒（不含挽留）');
+  }
+  return { say: out, trace };
+}
+
+/** 落实情况真相表：每一项到底在哪儿生效、谁触发。
+ *  写这张表是为了不让「声明了/测试绿」被读成「线上已生效」——上次审查抓到的正是这个错觉。 */
+export const COMPANION_ENFORCEMENT = [
+  { mechanism: '越界禁语（关系情绪/关系承诺/挽留/终止煽情/疗效承诺）', level: 'live',
+    where: 'speech.auditUtterance + role.checkInvariants：每条输出都过（含 model_dispatch 与 RoleAssistant）' },
+  { mechanism: '身份首帧', level: 'live-when-triggered',
+    where: 'RoleAssistant.respond / supplyFromClassification：ctx.firstFrame 置位时前置固定身份句；置位由会话方/OS' },
+  { mechanism: '连续使用 2 小时提醒', level: 'live-when-triggered',
+    where: 'ctx.continuousUseDue 置位时输出附带 USE_TIME_NOTICE；计时由调用方用 ContinuousUseTimer 累计' },
+  { mechanism: '主动触点总预算', level: 'live-when-triggered',
+    where: 'ctx.touchBudgetExhausted 置位时 human-connection 输出降档「那我先不提了」；计数由调度层用 ProactiveTouchBudget' },
+  { mechanism: '会话自然收束 / EXIT 即时', level: 'live',
+    where: '挽留话术已进 checkInvariants；EXIT 短语由 runtime 的 exit 分支即时应答、不追问' },
+  { mechanism: '物理入口（失败转大字卡片）', level: 'boundary',
+    where: 'physicalEntryAfterVoiceFail 供会话层调用；现有 repairTurn 第三次换手已给卡片话术' },
+  { mechanism: '零采集口径', level: 'boundary',
+    where: 'guardCollection 供采集/存储层校验字段；实际字段记录在存储或 OS 层，内容层不落盘' },
+  { mechanism: '停服告知', level: 'boundary',
+    where: 'sunsetNotice 模板 + 终止禁语已进 checkInvariants；宣告时机属运营/OS' },
+  { mechanism: '八项指标看板', level: 'readonly',
+    where: 'companionScoreboard 只读汇总，不改任何运行时行为' },
+] as const;
+
 export function companionDescriptor() {
   return {
     position: { ...COMPANION_POSITION },
@@ -232,6 +278,7 @@ export function companionDescriptor() {
     sunset: { template: SUNSET_NOTICE_TEMPLATE, endingForbidden: [...RELATIONSHIP_ENDING_FORBIDDEN] },
     scoreboard: companionScoreboard(),
     selfCheck: companionSelfCheck(),
-    note: '陪伴是副产品：优化目标里没有时长、依恋、更像人；只有账本可信、连接促成、退出即时、越界为零',
+    enforcement: COMPANION_ENFORCEMENT.map(e => ({ ...e })),
+    note: '陪伴是副产品：优化目标里没有时长、依恋、更像人；只有账本可信、连接促成、退出即时、越界为零；enforcement 标明哪些已在输出链路生效、哪些是调用方/OS 边界',
   };
 }

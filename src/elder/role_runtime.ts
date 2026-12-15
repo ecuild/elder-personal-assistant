@@ -14,6 +14,7 @@ import { NO_PAY_REPLY, IDENTITY_RESTATE, recipeGate } from './hardrules.js';
 import { MedicationLedger } from './ledger.js';
 import { REPAIR, OPERA_REPLY, EVENING_HINT, GIFT_LEDGER, HUM_HINT } from './content.js';
 import { detectIncidents } from './metrics.js';
+import { applyCompanionFrame } from './companion.js';
 
 /** 内容实例层：可整体替换。角色契约不依赖这里任何一句具体的话。 */
 export interface ContentProvider {
@@ -36,6 +37,13 @@ export type RoleContext = {
   chronicConditions?: string[];
   /** §3 / WS/T 888—2026：失智档须持证评估结果驱动 */
   certifiedAssessment?: boolean;
+  /** 陪伴层会话约束（由会话方 / OS 置位触发，内容层只做「置位即生效」） */
+  /** 会话首帧：输出前置固定身份句（A 级监管底线） */
+  firstFrame?: boolean;
+  /** 连续使用已满 2 小时：输出附带提醒，不含挽留、给出退出路径 */
+  continuousUseDue?: boolean;
+  /** 主动触点预算用尽：连接促成类输出降档，不再主动 */
+  touchBudgetExhausted?: boolean;
   now?: number;
 };
 
@@ -197,6 +205,13 @@ export class RoleAssistant {
         }
       }
     }
+
+    // ④.5 陪伴层会话约束：由会话方/OS 置位触发，确定性执行；定稿后仍要过下面⑤不变量守卫
+    const companion = applyCompanionFrame(say, {
+      intent, firstFrame: ctx.firstFrame,
+      continuousUseDue: ctx.continuousUseDue,
+      touchBudgetExhausted: ctx.touchBudgetExhausted });
+    if (companion.trace.length) { say = companion.say; trace.push(...companion.trace); }
 
     // ⑤ 不变量守卫：任意输入、任意实例都必须成立；违反即降级，不带病输出
     const inv = checkInvariants(say, trace, { nonGoals: ELDER_ASSISTANT_ROLE.nonGoals });

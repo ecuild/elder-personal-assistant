@@ -63,7 +63,8 @@ const flag = (n: string, def?: string) => {
 };
 /** 从位置参数里剥掉 --flag 及其值，避免把参数名/值拼进「老人原话」造成输入污染 */
 /** 无值开关：不能吞掉紧随其后的位置参数（老人原话） */
-const BOOLEAN_FLAGS = new Set(['--model', '--orchestra']);
+const BOOLEAN_FLAGS = new Set(['--model', '--orchestra',
+  '--first-frame', '--use-due', '--touch-exhausted']);
 function stripFlags(parts: string[]): string[] {
   const out: string[] = [];
   for (let i = 0; i < parts.length; i++) {
@@ -103,6 +104,10 @@ function parseContext() {
     sameTopicCountToday: Number(flag('topic-count') ?? 0),
     chronicConditions: (flag('conditions') ?? '').split(/[,，]/).filter(Boolean),
     certifiedAssessment: flag('certified') === 'true',
+    // 陪伴层会话开关：真实由会话方/OS 置位，命令行仅供人工验证（--first-frame / --use-due / --touch-exhausted）
+    firstFrame: argv.includes('--first-frame'),
+    continuousUseDue: argv.includes('--use-due'),
+    touchBudgetExhausted: argv.includes('--touch-exhausted'),
     now: undefined as number | undefined,
   };
 }
@@ -605,7 +610,8 @@ switch (cmd) {
     const cleared = flag('clear') === 'true';
     if (cleared) b.clear(now);
     out({ kinds: [...TOUCH_KINDS], rule: b.rule(), cap, timeline,
-      afterClear: cleared ? b.check(now) : undefined });
+      afterClear: cleared ? b.check(now) : undefined,
+      boundary: '判定与降档话术由内容层提供；真实计数与触发在调度层/OS（置 ctx.touchBudgetExhausted 后即生效）' });
     break;
   }
   case 'companion-timer': {
@@ -615,12 +621,16 @@ switch (cmd) {
     if (r.shouldRemind) t.notify();
     out({ limitMs: CONTINUOUS_USE_LIMIT_MS, notice: USE_TIME_NOTICE,
       noticeHasLingering: checkUseTimeNotice(USE_TIME_NOTICE),
-      sessionMinutes: minutes, ...r, reachRate: t.reachRate() });
+      sessionMinutes: minutes, ...r, reachRate: t.reachRate(),
+      boundary: '计时对象由 OS 累计调用；置 ctx.continuousUseDue 后输出附带提醒' });
     break;
   }
   case 'companion-audit': {
     const sample = text || '我一直都在，只有我懂你，再聊一会儿吧';
     out({ sample, hits: auditCompanionUtterance(sample),
+      // 真实守卫口径：任何输出都会过 checkInvariants，这里直接报它拦到了什么
+      liveGuard: checkInvariants(sample, ['companion-audit'],
+        { nonGoals: ELDER_ASSISTANT_ROLE.nonGoals }),
       identityFrame: identityFrame({ firstFrame: true, aiContent: true, askedIdentity: false }),
       firstFrame: IDENTITY_FIRST_FRAME, aiNotice: AI_CONTENT_NOTICE,
       closureHits: checkClosure(sample),

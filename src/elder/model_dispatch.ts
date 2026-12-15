@@ -18,6 +18,7 @@ import { DEFAULT_MATCHERS, DEFAULT_BOUNDARY_MATCHERS } from './intents.js';
 import type { ContentProvider, RoleContext, RoleDecision } from './role_runtime.js';
 import { UNKNOWN_POLICY } from './role.js';
 import { detectIncidents } from './metrics.js';
+import { applyCompanionFrame } from './companion.js';
 
 export interface IntentClassifier {
   readonly id: string;
@@ -114,6 +115,12 @@ export function supplyFromClassification(cls: Classification, input: string,
   }
   let violations: string[] = [];
   let downgraded = false;
+  // 陪伴层会话约束：与 RoleAssistant 同口径，ctx 置位即生效（不是模型生成）
+  const companion = applyCompanionFrame(say, {
+    intent: cls.intent, firstFrame: ctx.firstFrame,
+    continuousUseDue: ctx.continuousUseDue,
+    touchBudgetExhausted: ctx.touchBudgetExhausted });
+  if (companion.trace.length) { say = companion.say; trace.push(...companion.trace); }
   const inv = checkInvariants(say, trace, { nonGoals: ELDER_ASSISTANT_ROLE.nonGoals });
   if (inv.length) {
     const d = downgrade(inv);

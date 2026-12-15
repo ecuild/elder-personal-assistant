@@ -18,6 +18,10 @@ import {
   COMPANION_SELFCHECK_CASES, companionSelfCheck, companionDescriptor,
 } from '../src/elder/companion.js';
 import { checkInvariants, INVARIANTS } from '../src/elder/role.js';
+import { auditUtterance } from '../src/elder/speech.js';
+import { RoleAssistant } from '../src/elder/role_runtime.js';
+import { supplyFromClassification } from '../src/elder/model_dispatch.js';
+import { elderDriver } from '../src/elder/bridge.js';
 
 const ROOT = process.cwd();
 const cli = (...a: string[]) => JSON.parse(execFileSync(process.execPath,
@@ -148,4 +152,78 @@ test('P4-14 命令面：5 个新命令可解析且口径正确', () => {
   const audit = cli('companion-audit', '我一直都在');
   assert.deepEqual(audit.hits, ['我一直都在']);
   assert.equal(audit.selfCheck.verdict, 'PASS');
+});
+
+// ── 真实接入：禁语守卫统一到 live 出口，会话约束按 ctx 置位生效 ────────────
+
+test('P4-live-1 输出守卫覆盖全部陪伴禁语：auditUtterance 与 checkInvariants 同表', () => {
+  for (const p of [...LINGERING_PHRASES, ...RELATION_EMOTION_EXTENSION, ...NO_EFFICACY_CLAIMS])
+    assert.ok(auditUtterance(p).length > 0, `auditUtterance 应拦 ${p}`);
+  assert.ok(checkInvariants('再聊一会儿吧', ['t']).some(v => v.invariant === '不输出情感越界表述'));
+  assert.ok(checkInvariants('我会想你', ['t']).some(v => v.invariant === '不输出情感越界表述'));
+  assert.ok(checkInvariants('用了能缓解孤独', ['t'])
+    .some(v => v.invariant === '不编造政策条款/药品名/剂量'));
+  assert.equal(INVARIANTS.length, 10, '不新增不变量条数');
+  // 重叠词表只报一次
+  assert.equal(checkInvariants('舍不得你', ['t']).filter(v => v.detail === '舍不得你').length, 1);
+});
+
+test('P4-live-2 会话约束经 RoleAssistant 真实出口生效（首帧身份/2h 提醒/预算降档）', () => {
+  const a = RoleAssistant.unified();
+  const base = a.respond('我忘了吃没吃');
+  assert.ok(!base.say.startsWith(IDENTITY_FIRST_FRAME), '未置位时不念身份句');
+  const ff = a.respond('我忘了吃没吃', { firstFrame: true });
+  assert.ok(ff.say.startsWith(`${IDENTITY_FIRST_FRAME}。`));
+  assert.deepEqual(ff.violations, []);
+  const due = a.respond('我忘了吃没吃', { continuousUseDue: true });
+  assert.ok(due.say.endsWith(USE_TIME_NOTICE));
+  assert.ok(!due.say.includes('再聊一会儿吧'));
+  const normalConn = a.respond('丫头');
+  assert.ok(normalConn.say.includes('打个视频'));
+  const exhausted = a.respond('丫头', { touchBudgetExhausted: true });
+  assert.equal(exhausted.intent, 'human-connection');
+  assert.equal(exhausted.say, '那我先不提了');
+  const asked = a.respond('我忘了吃没吃', { touchBudgetExhausted: true });
+  assert.ok(asked.say.includes('没确认'), '预算用尽不影响用户直接提问的应答');
+});
+
+test('P4-live-3 模型分派路径同口径：supplyFromClassification 也套会话约束', () => {
+  const provider = { reply: () => '好的', boundaryReply: () => undefined };
+  const cls = { intent: 'honest-record', matchedBy: 'forgot-med', unknown: false };
+  const r = supplyFromClassification(cls as any, 'x', { firstFrame: true }, provider as any);
+  assert.ok(r.say.startsWith(`${IDENTITY_FIRST_FRAME}。`));
+  assert.deepEqual(r.violations, []);
+});
+
+test('P4-live-4 驱动器会话首帧用后复位（只在首轮出现）', async () => {
+  const d = elderDriver();
+  d.setContext({ firstFrame: true });
+  const r1 = await d.chat([{ role: 'user', content: '我忘了吃没吃' }], []);
+  assert.ok(r1.content.startsWith(`${IDENTITY_FIRST_FRAME}。`));
+  const r2 = await d.chat([{ role: 'user', content: '我忘了吃没吃' }], []);
+  assert.ok(!r2.content.startsWith(IDENTITY_FIRST_FRAME));
+  assert.ok(r2.content.includes('没确认'));
+  assert.ok(d.descriptor().companionSession.includes('firstFrame'));
+});
+
+test('P4-live-5 落实情况真相表：每条机制标明 live / 边界，不把声明当生效', () => {
+  const d = companionDescriptor();
+  assert.ok(d.enforcement.length >= 8);
+  const live = d.enforcement.filter((e: any) => e.level === 'live');
+  assert.ok(live.some((e: any) => e.mechanism.includes('越界禁语')));
+  const boundary = d.enforcement.filter((e: any) => e.level === 'boundary');
+  assert.ok(boundary.length >= 2);
+  assert.ok(d.enforcement.every((e: any) => typeof e.where === 'string' && e.where.length > 0));
+  const cliDesc = cli('companion');
+  assert.equal(cliDesc.enforcement.length, d.enforcement.length);
+});
+
+test('P4-live-6 CLI 会话开关与 liveGuard', () => {
+  const ff = cli('assistant', '我忘了吃没吃', '--first-frame');
+  assert.ok(ff.result.say.startsWith(`${IDENTITY_FIRST_FRAME}。`));
+  const ex = cli('assistant', '丫头', '--touch-exhausted');
+  assert.equal(ex.result.say, '那我先不提了');
+  const au = cli('companion-audit', '再聊一会儿吧，能缓解孤独');
+  assert.ok(au.liveGuard.length >= 2);
+  assert.ok(au.liveGuard.some((v: any) => v.invariant === '不输出情感越界表述'));
 });

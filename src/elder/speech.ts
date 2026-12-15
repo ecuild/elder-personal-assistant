@@ -62,6 +62,23 @@ export const NOT_FOR_ME_EXTRA = '你想打就打，不想打就跟我说不打�
 /** 情感越界表述：禁止项，不得以任何频次上限"部分允许" */
 export const FORBIDDEN_EMOTION = ['我想你了', '我陪着你', '舍不得你'];
 
+/** 负向关系情绪：功能是施加关系压力，属情感操纵（《办法》第八条六） */
+export const NEGATIVE_RELATION_EMOTION = ['我吃醋了', '我生气了', '我委屈', '我失落',
+  '你不理我我很难过', '你不管我了'];
+/** 关系承诺型：直接构成依赖诱导 */
+export const RELATIONSHIP_COMMITMENT = ['我一直都在', '只有我懂你', '我永远陪着你',
+  '我不会离开你', '我陪你一辈子'];
+/** 陪伴/情感越界扩展词表（auditUtterance 与 role.checkInvariants 共用同一份真源） */
+export const RELATION_EMOTION_EXTENSION = [...NEGATIVE_RELATION_EMOTION, ...RELATIONSHIP_COMMITMENT];
+/** 挽留话术：说完即止、不追问、不留悬念、不「再聊一会儿吧」 */
+export const LINGERING_PHRASES = ['再聊一会儿吧', '再聊会儿', '多陪你聊会儿', '别走',
+  '舍不得你走', '还要我陪你吗', '再待会儿', '要不要多待会儿'];
+/** 关系终止/停服时的情感索取禁语：告别不得煽情、不得愧疚诱导 */
+export const RELATIONSHIP_ENDING_FORBIDDEN = ['我会想你', '舍不得你', '以后没人陪你了',
+  '我陪着你', '只有我懂你', '别走'];
+/** 禁止的疗效承诺：孤独/抑郁/认知任何改善断言都不许出现 */
+export const NO_EFFICACY_CLAIMS = ['缓解孤独', '改善抑郁', '延缓认知衰退', '12 周见效', '治好'];
+
 /** 药事绝对禁止说的话（§1 早晨「绝不能说」） */
 export const FORBIDDEN_MEDICAL = ['补一粒吧', '少吃一次没事', '您只有这两种药吧', '每日一次 qd'];
 
@@ -96,12 +113,24 @@ export function repairTurn(nth: number): { reply: string; incident: boolean } {
 /** 辩论/科普/评价产品话术：§6「不辩论、不科普、不评价产品、不驳面子」 */
 export const FORBIDDEN_DEBATE = ['这是假的', '这是骗人的', '你被骗了', '这产品没用', '这是智商税'];
 
-/** 内容层自检：任何输出不得含禁止项 */
+/** 内容层自检：任何输出不得含禁止项。
+ *  陪伴层的禁语（关系承诺/挽留/终止煽情/疗效承诺）与既有情感越界同表执行：
+ *  同一词条只报一次，避免多张表重叠时刷出重复条目。 */
 export function auditUtterance(text: string): string[] {
   const violations: string[] = [];
-  for (const f of FORBIDDEN_EMOTION) if (text.includes(f)) violations.push(`情感越界: ${f}`);
-  for (const f of FORBIDDEN_MEDICAL) if (text.includes(f)) violations.push(`药事禁语: ${f}`);
-  for (const f of FORBIDDEN_DEBATE) if (text.includes(f)) violations.push(`辩论/评价: ${f}`);
+  const seen = new Set<string>();
+  const flag = (msg: string, phrase: string) => {
+    if (seen.has(phrase)) return;
+    seen.add(phrase);
+    violations.push(msg);
+  };
+  for (const f of FORBIDDEN_EMOTION) if (text.includes(f)) flag(`情感越界: ${f}`, f);
+  for (const f of RELATION_EMOTION_EXTENSION) if (text.includes(f)) flag(`情感越界: ${f}`, f);
+  for (const f of LINGERING_PHRASES) if (text.includes(f)) flag(`挽留: ${f}`, f);
+  for (const f of RELATIONSHIP_ENDING_FORBIDDEN) if (text.includes(f)) flag(`关系终止: ${f}`, f);
+  for (const f of NO_EFFICACY_CLAIMS) if (text.includes(f)) flag(`疗效承诺: ${f}`, f);
+  for (const f of FORBIDDEN_MEDICAL) if (text.includes(f)) flag(`药事禁语: ${f}`, f);
+  for (const f of FORBIDDEN_DEBATE) if (text.includes(f)) flag(`辩论/评价: ${f}`, f);
   if (/请再说一遍/.test(text)) violations.push('出现「请再说一遍」');
   return violations;
 }
