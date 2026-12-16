@@ -109,7 +109,8 @@ test('无API-4: 术语翻译与话术库离线可用，全部带来源与时效'
     assert.ok(t.source && t.validTo && t.plain && t.howTo && t.condition);
     assert.deepEqual(auditUtterance(t.plain), []);
   }
-  assert.equal(SPEECH.length, 17);
+  assert.ok(SPEECH.length >= 17, '话术库至少含原始 17 条（v5 新增 5 条分支话术）');
+  for (const s of SPEECH) assert.ok(s.id && s.reply && s.evidence, `话术 ${s.id} 带 id/reply/evidence`);
   assert.deepEqual(auditPromises(SPEECH.map(s => s.reply)), []);
 });
 

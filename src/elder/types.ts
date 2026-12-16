@@ -78,6 +78,8 @@ export type FamilySummary = {
   todos: string[];
   /** 仅在连续失联达到阈值时提示一次，不常态化 */
   contactStatus?: string;
+  /** v5 §8 处置留痕：谁确认/驳回、何时。给老人看的凭据，非监控素材；默认不渲染 */
+  handlingReceipts?: Array<{ who: string; action: '确认' | '驳回'; at: number }>;
 };
 
 export type Decision = {

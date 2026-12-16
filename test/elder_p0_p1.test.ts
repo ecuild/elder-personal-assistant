@@ -135,7 +135,9 @@ test('P1 ElderSession：首帧/复述阶梯/2h 提醒/预算/EXIT 在同一回�
   assert.equal(s2.timer.reachRate().due, 1);
   assert.equal(s2.timer.reachRate().delivered, 1);
   assert.equal(s2.timer.reachRate().rate, 1);
-  assert.ok(s2.budget.count() >= 1, '提醒发出计入主动触点预算');
+  // count() 不传时钟会读真实日期；record 用的是注入时钟，跨自然日后必然不等。
+  // 传 now 固定到会话时钟，避免测试在 00:00 后变红（与本地日切语义一致）。
+  assert.ok(s2.budget.count(now) >= 1, '提醒发出计入主动触点预算');
   assert.ok(s2.stats().timer.limitMs === CONTINUOUS_USE_LIMIT_MS);
   assert.ok(MAX_INTER_TURN_GAP_MS > 0);
 

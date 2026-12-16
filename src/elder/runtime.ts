@@ -35,6 +35,8 @@ export type ElderContext = {
   chronicConditions?: string[];
   /** §3 授权变更：失智档须持证人员/社区评估结果驱动；设备不自己下结论（WS/T 888—2026） */
   certifiedAssessment?: boolean;
+  /** §8.5 单次协助请求：当前是否有已发出、待结果回告的请求。无则不命中结果分支话术 */
+  assistRequestPending?: boolean;
   now?: number;
 };
 
@@ -158,6 +160,19 @@ export class ElderAssistant {
       trace.push(ans.includes(EXPIRED_REPLY) ? 'translation=expired → 改口' : 'translation');
       return this.finish(ans, trace, ctx, false, false, ans.includes(EXPIRED_REPLY));
     }
+    // ⑨b §8.5 单次协助请求结果回告：仅在"已有请求待回音"时命中，避免污染普通对话。
+    // 五个分支的话术逐字来自统一话术库；这里只做确定性分派，不冒充听懂、不把"留了话"记成"办成了"。
+    if (ctx.assistRequestPending) {
+      const outcome = matchAssistOutcome(input);
+      if (outcome) {
+        trace.push(`assist-request-outcome=${outcome}（接通≠聊上≠办成）`);
+        return this.finish(speechById(`assist-${outcome === 'inconvenient' ? 'inconvenient'
+          : outcome === 'no-response' ? 'no-response'
+          : outcome === 'elder-withdrew' ? 'withdrew'
+          : outcome === 'misheard-fixed' ? 'misheard' : 'agreed'}`)!.reply,
+          trace, ctx, false, outcome !== 'elder-withdrew', false);
+      }
+    }
     // ⑩ 关系类意图候选：出口是低强度一句
     if (/丫头|女儿|儿子|今天几号|打个视频|那边下雨/.test(input)) {
       trace.push('relation-intent → 真人连接（不进家属摘要）');
@@ -268,5 +283,16 @@ export class ElderAssistant {
 }
 
 function shieldForSecrecyAlone(): string { return SPEECH.find(s => s.id === 'secrecy-alone')!.reply; }
+
+/** §8.5 结果分支关键词：仅在 assistRequestPending 时调用，故不会误伤普通对话 */
+function matchAssistOutcome(input: string):
+  'agreed' | 'no-response' | 'inconvenient' | 'elder-withdrew' | 'misheard-fixed' | undefined {
+  if (/算了|不发了|撤了|不用发了/.test(input)) return 'elder-withdrew';
+  if (/听错|我听成|说错了|是复诊不是|改成/.test(input)) return 'misheard-fixed';
+  if (/不方便|来不了|这次不行|换个人/.test(input)) return 'inconvenient';
+  if (/还没回|没回音|没答复|还没消息/.test(input)) return 'no-response';
+  if (/她说|陪我去|答应|愿意来|下周二陪/.test(input)) return 'agreed';
+  return undefined;
+}
 
 export { DELETION_CONFIRM, FIXED_REFUSAL };

@@ -44,6 +44,8 @@ export type RoleContext = {
   continuousUseDue?: boolean;
   /** 主动触点预算用尽：连接促成类输出降档，不再主动 */
   touchBudgetExhausted?: boolean;
+  /** §8.5 已有单次协助请求待回告：交给首发实例判定结果分支，不冒充听懂 */
+  assistRequestPending?: boolean;
   now?: number;
 };
 
@@ -170,9 +172,12 @@ export class RoleAssistant {
         if (say === UNKNOWN_POLICY.say) trace.push('boundary → 角色一致固定拒答（不为该动作编具体话）');
       } else if (intent === 'unknown') {
         const isRepeat = /^啊？|^啊\?|你说啥|听不清|再说一遍/.test(input);
-        if (isRepeat && this.instance) {
-          // 听不清阶梯（原词复述 → 换问法 → 换手卡片）在首发实例里；角色层不能提前
-          // 用封闭问法把它截断，否则第一次与第二次输出同一句、阶梯塌成两档。
+        // §8.5 pending 时也必须交给首发实例：结果回告话术在 ElderAssistant.respond 里，
+        // 若角色层提前用未知固定拒答截断，五个分支话术永远到不了老人。
+        const delegateToInstance = (isRepeat || ctx.assistRequestPending === true) && this.instance;
+        if (delegateToInstance) {
+          // 听不清阶梯（原词复述 → 换问法 → 换手卡片）与 §8.5 结果分支都在首发实例里；
+          // 角色层不能提前用封闭问法/固定拒答截断，否则阶梯塌档、分支话术不可达。
           const d = this.instance.respond(input, ctx as any);
           instanceDecision = d;
           say = d.say;
@@ -180,7 +185,7 @@ export class RoleAssistant {
           intercepted = d.intercepted;
           humanConnection = d.humanConnection;
           expiredUsed = d.incidents.includes('过期译文继续作答');
-          roleTrace.push('instance=ElderAssistant(听不清阶梯) → 角色层守卫');
+          roleTrace.push(`instance=ElderAssistant(${isRepeat ? '听不清阶梯' : '§8.5结果分支'}) → 角色层守卫`);
         } else {
           // ③ 未覆盖情况：角色一致降级，不冒充听懂
           roleTrace.push(`unknown-policy: ${UNKNOWN_POLICY.note}`);

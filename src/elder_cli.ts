@@ -39,6 +39,9 @@ import { openSessionDb } from './session.js';
 import { DEFAULT_MEMORIES } from './memory_files.js';
 import { ElderMemoryBridge } from './elder/memory_bridge.js';
 import { runMemoryQuality, MEMORY_EVAL_NOTE } from './elder/memory_eval.js';
+import { AssistRequestFlow, OUTCOME_SPEECH, OUTCOME_HARD_BOUNDARY,
+  requestClosureRate } from './elder/assist_request.js';
+import { detectFalseCompletion, FALSE_COMPLETION_CLAIMS } from './elder/metrics.js';
 import { RoleAssistant, ManualContentProvider, type ContentProvider,
   type RoleContext } from './elder/role_runtime.js';
 import { IntentRegistry, DEFAULT_MATCHERS } from './elder/intents.js';
@@ -85,7 +88,7 @@ const flag = (n: string, def?: string) => {
 /** 从位置参数里剥掉 --flag 及其值，避免把参数名/值拼进「老人原话」造成输入污染 */
 /** 无值开关：不能吞掉紧随其后的位置参数（老人原话） */
 const BOOLEAN_FLAGS = new Set(['--model', '--orchestra',
-  '--first-frame', '--use-due', '--touch-exhausted']);
+  '--first-frame', '--use-due', '--touch-exhausted', '--assist-pending']);
 function stripFlags(parts: string[]): string[] {
   const out: string[] = [];
   for (let i = 0; i < parts.length; i++) {
@@ -129,6 +132,8 @@ function parseContext() {
     firstFrame: argv.includes('--first-frame'),
     continuousUseDue: argv.includes('--use-due'),
     touchBudgetExhausted: argv.includes('--touch-exhausted'),
+    // §8.5 已有请求待结果回告：仅此时命中结果分支话术（命令行仅供人工验证）
+    assistRequestPending: argv.includes('--assist-pending'),
     now: undefined as number | undefined,
   };
 }
@@ -385,7 +390,12 @@ switch (cmd) {
   case 'alias': {
     const { AliasRegistry } = await import('./elder/utterance.js');
     const reg = new AliasRegistry();
+    // v5 回流半环演示：系统听错"取药"、老人改成"复诊"，两者都收录，避免下一户再错
+    const added = reg.recordCorrection('取药', '复诊');
     out({ registry: reg.list(), size: reg.size(), note: reg.note,
+      sameSourceWithTermTable: reg.knownWritten(),
+      correctionReflow: { added, sourceOfChangedWord: reg.sourceOf('复诊'),
+        rule: '听不懂是说法没被收录，不是老人发音差；修正回流，不换模型' },
       replaceable: 'replaceAll() 可整体换一批方言/户型说法，角色契约与机制不动',
       scene: '合成场景示例，非一手材料、不得当证据引用' });
     break;
@@ -647,7 +657,48 @@ switch (cmd) {
     break;
   }
   case 'metrics': out({ metrics: METRICS, noKpi: NO_KPI, noKpiReason: NO_KPI_REASON,
-    incidents: CONTENT_INCIDENTS, oneShotBaselineGap: ONE_SHOT_BASELINE_GAP }); break;
+    incidents: CONTENT_INCIDENTS, oneShotBaselineGap: ONE_SHOT_BASELINE_GAP,
+    falseCompletionClaims: FALSE_COMPLETION_CLAIMS }); break;
+  case 'assist-request': {
+    // §8.5 单次协助请求状态机：接通 ≠ 聊上 ≠ 办成。
+    // 不带 --outcome 展示契约；带 --outcome 走完整状态机并给闭环率与防串账检查。
+    const outcome = flag('outcome');
+    const flow = new AssistRequestFlow('下周二社区医院复诊，想找小林陪我去');
+    if (!outcome) {
+      out({ entry: 'AssistRequestFlow（§8.5 契约）',
+        phases: ['draft（整理+老人修正）', 'ready（老人选择是否发出+单次分享范围）',
+          'sent（已发出；冻结/通知归 OS）', 'resolved（5 结果分支）'],
+        outcomes: OUTCOME_SPEECH, hardBoundary: OUTCOME_HARD_BOUNDARY,
+        shareScope: '一次、一件事、给谁看哪些字段、到什么时候为止；到期或撤回即清，不进长期画像',
+        closureMetric: '真人连接促成率 = 有结果分支的请求闭环率；接通≠聊上≠办成',
+        ownership: '内容层只提供话术与分支判定；冻结/通知/执行归 OS 与服务体系' });
+      break;
+    }
+    const okOutcomes = Object.keys(OUTCOME_SPEECH);
+    if (!okOutcomes.includes(outcome)) {
+      out({ ok: false, error: `--outcome 须为 ${okOutcomes.join(' / ')}` });
+      process.exitCode = 1;
+      break;
+    }
+    const flow2 = new AssistRequestFlow('下周二社区医院复诊，想找小林陪我去',
+      { now: () => Date.parse('2026-12-15T10:00:00+08:00') });
+    const steps: any[] = [];
+    steps.push({ step: 'draft', ...flow2.draft() });
+    steps.push({ step: 'correct', ...flow2.correct('取药', '复诊') });
+    const expiresAt = Date.parse('2026-12-22T18:00:00+08:00');
+    steps.push({ step: 'askToSend', ...flow2.askToSend({ once: true,
+      matter: '下周二社区医院复诊', recipient: '小林', fields: ['时间', '什么事'], expiresAt }) });
+    steps.push({ step: 'send', ...flow2.send() });
+    const resolved = flow2.resolve(outcome as any, { byWhom: '小林' });
+    steps.push({ step: 'resolve', ...resolved });
+    // 防串账：只 send 未 resolve 时不得出现"办成了"类断言
+    const unsentClaim = detectFalseCompletion('我帮你办妥了', false);
+    out({ entry: 'AssistRequestFlow.assist()', steps, finalState: flow2.state(),
+      closure: requestClosureRate({ sent: 1, resolved: 1 }),
+      falseCompletionGuard: { detected: unsentClaim, note: '只留了话未落结果分支时，"办成了"类断言被拦截' },
+      note: '单次≠永久授权；撤回当场停并清分享，不通知子女"你妈撤回了"；未回应不进家属摘要当焦虑素材' });
+    break;
+  }
   case 'incidents': out(detectIncidents({ falseAlarmExplained: false,
     sameTopicCountToday: 3, repeatPleaseCount: 3, summaryContainsWithdrawn: true,
     expiredTranslationUsed: true })); break;
@@ -766,6 +817,8 @@ switch (cmd) {
       '  elder-run "原话" | channel | sandbox-plan   ★ 技术装配 / 渠道形态 / 平台沙盒\n' +
       '  hardrules\n' +
       '  memory | memory-eval | content | cohorts | family | event [--with-medical x] | metrics | incidents\n' +
+      '  assist-request [--outcome agreed|no-response|inconvenient|elder-withdrew|misheard-fixed]  §8.5 单次协助请求状态机\n' +
+      '  assistant "原话" --assist-pending   已有请求待回告时，命中结果分支话术（同意/没回/不方便/撤回/听错改）\n' +
       '  scope | packs | evidence | audit | help\n' +
       '  低强度陪伴（连接促成器，陪伴是副产品）：\n' +
       '  companion                          ★ 定位/证据分级/机制总览\n' +

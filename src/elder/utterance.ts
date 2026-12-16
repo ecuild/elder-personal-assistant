@@ -2,6 +2,7 @@
 // 报告必问一题：「没听清」还是「没收录你的说法」——两个原因对应完全不同的钱（换模型 vs 收录别名与说法）。
 // 本模块不新增话术条目、不升级模型，只做诊断路径与可替换的别名注册表。
 import type { EvidenceLevel } from './types.js';
+import { TRANSLATIONS } from './translate.js';
 
 export type MissKind = 'matched' | 'not-collected' | 'not-understood';
 
@@ -16,20 +17,50 @@ export const DEMO_ALIAS_NOTE =
 /** 可整体替换的别名注册表：内容实例可换，机制不动 */
 export class AliasRegistry {
   private map: Map<string, string>;
+  /** 回流来源：seed / correction（仅 audit，不进老人内容） */
+  private sources: Map<string, 'seed' | 'correction'>;
   readonly note = DEMO_ALIAS_NOTE;
   constructor(initial: Record<string, string> = DEMO_ALIASES) {
     this.map = new Map(Object.entries(initial));
+    this.sources = new Map(Object.keys(initial).map(k => [k, 'seed' as const]));
   }
-  register(alias: string, canonical: string) { this.map.set(alias, canonical); return this; }
+  register(alias: string, canonical: string, source: 'seed' | 'correction' = 'seed') {
+    this.map.set(alias, canonical);
+    this.sources.set(alias, source);
+    return this;
+  }
   resolve(input: string): { alias?: string; canonical?: string; resolved: boolean } {
     for (const [alias, canonical] of this.map)
       if (input.includes(alias)) return { alias, canonical, resolved: true };
     return { resolved: false };
   }
   /** 整体换一批方言/户型说法，机制与角色契约不动 */
-  replaceAll(next: Record<string, string>) { this.map = new Map(Object.entries(next)); return this; }
+  replaceAll(next: Record<string, string>) {
+    this.map = new Map(Object.entries(next));
+    this.sources = new Map(Object.keys(next).map(k => [k, 'seed' as const]));
+    return this;
+  }
   size() { return this.map.size; }
   list() { return Object.fromEntries(this.map); }
+  sourceOf(alias: string): 'seed' | 'correction' | undefined { return this.sources.get(alias); }
+
+  /** 术语翻译表里的书面说法：与别名表同源的一套老人词（只读投影，不另写一份） */
+  knownWritten(): string[] { return TRANSLATIONS.map(t => t.written); }
+
+  /**
+   * v5 §8.5 回流半环：老人当场改系统听错的内容（"复诊"被听成"取药"）。
+   * raw=听错的词、corrected=老人改对的词，两者都收录，避免下一户再犯同一个错。
+   */
+  recordCorrection(raw: string, corrected: string): Array<{ alias: string; source: 'correction' }> {
+    const added: Array<{ alias: string; source: 'correction' }> = [];
+    for (const [word, canonical] of [[raw, corrected], [corrected, corrected]] as const) {
+      if (word && !this.map.has(word)) {
+        this.register(word, canonical, 'correction');
+        added.push({ alias: word, source: 'correction' });
+      }
+    }
+    return added;
+  }
 }
 
 /** 未收录说法的形态：不是发音差、不是模型不够大，是说法没被收录 */

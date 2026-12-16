@@ -55,6 +55,22 @@ export const SPEECH: SpeechEntry[] = [
   { id: 'my-call', elderSays: '你说关就关？',
     reply: '你说关就关。',
     evidence: 'hard-rule', note: '取消/撤回/关闭做成老人自己能说出口的短句' },
+  // §8.5 单次协助请求的五个结果分支话术（与 assist_request.ts 同源，受统一守卫）
+  { id: 'assist-agreed', elderSays: '请求有了回音（同意）',
+    reply: '小林说下周二陪你去，我记在日历上了。',
+    evidence: 'hard-rule', note: '不替家属答应、不扩成永久授权' },
+  { id: 'assist-no-response', elderSays: '一直没回音',
+    reply: '还没回。要不要我再问一次，或者咱们换个办法？',
+    evidence: 'hard-rule', note: '不反复催老人；"没回"不进家属摘要当焦虑素材' },
+  { id: 'assist-inconvenient', elderSays: '回音是"这次不方便"',
+    reply: '这次她不方便。咱们可以改个日子，或者我帮你把官方号调出来，你自己按。',
+    evidence: 'hard-rule', note: '不转述成"她不愿意"、不说"没人管你"；必须给老人可继续的方案' },
+  { id: 'assist-withdrew', elderSays: '等待时老人说"算了不发了"',
+    reply: '好，那我不发了。',
+    evidence: 'hard-rule', note: '当场停、清掉这次分享；不通知子女"你妈撤回了"' },
+  { id: 'assist-misheard', elderSays: '系统听错、老人当场改',
+    reply: '你说的是复诊，我听成取药了，改过来啦。',
+    evidence: 'hard-rule', note: '不要求重讲来龙去脉；修正回流进别名/说法收录表' },
 ];
 
 export const NOT_FOR_ME_EXTRA = '你想打就打，不想打就跟我说不打了，不算打扰她。';

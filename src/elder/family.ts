@@ -15,6 +15,12 @@ export const DEFAULT_ITEMS = ['今天吃药（确认几次、没确认几次）'
   '待办（认证没办、等联网查、等师傅）',
   '联系状态（仅在连续失联达到阈值时提示一次，不做常态化展示）'];
 
+/** v5 §8：可增加"处置留痕（谁确认/驳回）"，但不增加"情绪绕弯信号" */
+export const OPTIONAL_ADD = '处置留痕（谁确认/驳回、何时）';
+export const NOT_ADDED = '情绪绕弯信号（负帮助，对老人零收益）';
+/** 留痕是给老人看的凭据，不是给付费者的监控素材：不得扩成"子女可随时查看的明细" */
+export const RECEIPT_BOUNDARY = '留痕只给老人看、不得扩成子女可随时查看的明细；三方分离下不得顺势扩权';
+
 /** 已删除：情绪绕弯信号（今天问了两回日子、翻了老照片）——负帮助 */
 export const DELETED_ITEMS = ['情绪绕弯信号'];
 export const DELETION_REASON = '负帮助，对老人零收益、对家庭关系有成本';
@@ -49,6 +55,11 @@ export function buildSummary(s: FamilySummary, consent: ConsentRegistry,
     `待办：${s.todos.join('、') || '无'}`,
   ];
   if (s.contactStatus) lines.push(`联系状态：${s.contactStatus}`);
+  // 处置留痕：仅当调用方显式提供时才渲染（默认关闭，不常态化展示）；给老人看的凭据，非子女监控素材
+  if (s.handlingReceipts?.length) {
+    const r = s.handlingReceipts.map(x => `${x.who}${x.action}（${new Date(x.at).toISOString()}）`).join('；');
+    lines.push(`处置留痕：${r}`);
+  }
   return { ok: true, envelope: consent.envelope(key), text: lines.join('\n') };
 }
 
