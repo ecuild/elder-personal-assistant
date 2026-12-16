@@ -49,6 +49,7 @@ import { needsDescriptor } from './elder/needs.js';
 import { releaseDescriptor, releaseDecision } from './elder/release.js';
 import { finalReview } from './elder/final.js';
 import { insightDescriptor } from './elder/insight.js';
+import { interviewInsightDescriptor, voicesFor, guardInterviewClaim } from './elder/interview_insights.js';
 import { reportCoverage } from './elder/coverage.js';
 import { TESTS_LINE } from './elder/build_info.js';
 import { HARD_RULES, EQUALITY_OVER_POLITENESS, EXIT_PHRASES, CARD_VOICE_RULE,
@@ -424,6 +425,18 @@ switch (cmd) {
   case 'insight': {
     // 最终报告启发归档：只读，边界/证据等级/试点问法，不改分派与门禁
     out(insightDescriptor());
+    break;
+  }
+  case 'interview': {
+    // 真实老人访谈思想主旨：一手声音层，逐条指向已有规则落点；非新话术、不改门禁
+    const sub = argv[1];
+    if (sub === 'voices') {
+      out(voicesFor(argv[2] ?? ''));
+    } else if (sub === 'guard') {
+      out(guardInterviewClaim((argv[3] ?? 'media-case') as never, argv[2] ?? ''));
+    } else {
+      out(interviewInsightDescriptor());
+    }
     break;
   }
   case 'final': {
@@ -811,6 +824,7 @@ switch (cmd) {
       '  needs                            ★ 需求侧研判：12 节覆盖 / G1–G6 / 6 项偏差 / 不拍板项\n' +
       '  release | launch-check | final   ★ 上线门禁 / 项目收尾汇总\n' +
       '  insight | coverage              ★ 最终报告启发归档 / 逐条覆盖审计\n' +
+      '  interview | interview voices <落点> | interview guard "表述" [等级]  ★ 真实老人访谈思想主旨 / 证据链反查 / 冒充一手门控\n' +
       '  broadcast | os-event            ★ OS 播报仲裁 / S0 完全旁路生成模型\n' +
       '  utterance "原话" | alias        ★ 说法收录诊断 / 可替换别名注册表\n' +
       '  evidence-guard | incidents-runtime | last-grid  ★ 证据等级门控 / 事故运行时 / 最后一格\n' +

@@ -81,6 +81,7 @@ npm run elder -- audit
 - 上线门禁与逐条暂缓项责任方
 - 报告逐条覆盖审计（52 条，0 未覆盖）
 - 最终报告启发归档、收尾汇总
+- **真实老人访谈思想主旨**：9 组一手质性材料（复旦 100+ 老人访谈、《Gerontologist》半结构访谈、央广"小丽"田野等）的原话与态度，逐条指向"这句话为什么是硬规则"的落点；二手材料不冒充自家一手，5 项仍须自家做的缺口登记为不可声称
 
 ### 6. 会自检（质量层）
 
@@ -184,7 +185,7 @@ const driver = elderDriver();
 
 **接整机**：`elder-run`、`broadcast`、`os-event`、`channel`、`sandbox-plan`、`model-status`
 
-**研判**：`needs`、`release`、`launch-check`、`usefulness`、`scorecard`、`insight`、`coverage`、`final`
+**研判**：`needs`、`release`、`launch-check`、`usefulness`、`scorecard`、`insight`、`coverage`、`final`、`interview`（真实老人访谈思想主旨；`interview voices <落点>` 反查支撑该话术的真实原话，`interview guard "表述" [等级]` 检查是否把二手声音冒充自家一手）
 
 **底座 agent 工程**（`npm run start -- <命令>`，开发者用）：`init`、`index init|update|status|search`、`run <task>`、`llm status|profiles|verify|calls`、`verify`、`resume`、`fork`、`memories`、`cleanup`、`native-compact`、`share-check`
 
